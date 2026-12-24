@@ -240,6 +240,8 @@ export class AssetLibrary {
           const json = (await res.json()) as Record<string, unknown>;
           const parsed = THREE.AnimationClip.parse(json as unknown as Parameters<typeof THREE.AnimationClip.parse>[0]);
           let spineCount = 0;
+          const qFixHips = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+          const qTmp = new THREE.Quaternion();
           const retargeted = parsed.tracks
             .filter((t) => t.name.endsWith('.quaternion'))
             .map((t) => {
@@ -249,6 +251,18 @@ export class AssetLibrary {
                 if (spineCount === 1) bone = 'Spine1';
                 else if (spineCount >= 2) bone = 'Spine2';
                 spineCount++;
+              }
+              // Remove baked Blender +90° X Z-up basis on Hips so Mixamo Y-up heroes stand upright
+              if (bone === 'Hips') {
+                const vals = clone.values;
+                for (let i = 0; i < vals.length; i += 4) {
+                  qTmp.set(vals[i], vals[i + 1], vals[i + 2], vals[i + 3]);
+                  qTmp.premultiply(qFixHips);
+                  vals[i] = qTmp.x;
+                  vals[i + 1] = qTmp.y;
+                  vals[i + 2] = qTmp.z;
+                  vals[i + 3] = qTmp.w;
+                }
               }
               // GLTFLoader sanitizes "mixamorig:Hips" -> "mixamorigHips" (no colon)
               clone.name = `mixamorig${bone}.quaternion`;
@@ -287,18 +301,26 @@ export class AssetLibrary {
         smoothSkinnedNormals(obj.geometry, 58);
       }
 
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) {
+      const rawMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      const upgradedMats = rawMats.map((m) => {
+        if (spec.isMixamoHero) {
+          // Convert KHR_materials_unlit MeshBasicMaterial to full sunlit PBR MeshStandardMaterial
+          const baseMap = (m as THREE.MeshBasicMaterial).map ?? null;
+          if (baseMap) baseMap.colorSpace = THREE.SRGBColorSpace;
+          const pbr = new THREE.MeshStandardMaterial({
+            name: m.name,
+            map: baseMap,
+            color: new THREE.Color('#ffffff'),
+            roughness: 0.56,
+            metalness: 0.14,
+            envMapIntensity: 1.35,
+            emissive: new THREE.Color('#4a4238'),
+            emissiveIntensity: 0.32,
+          });
+          return pbr;
+        }
         if (m instanceof THREE.MeshStandardMaterial) {
-          if (spec.isMixamoHero) {
-            // Stylized sunlit readability: crisp armor, cloth, face & leather detail
-            m.color.set('#ffffff');
-            m.roughness = 0.48;
-            m.metalness = 0.12;
-            m.envMapIntensity = 1.4;
-            m.emissive.set('#4c453c');
-            m.emissiveIntensity = 0.42;
-          } else if (spec.isFurAnimal) {
+          if (spec.isFurAnimal) {
             m.envMapIntensity = 0.72;
             m.bumpMap = textures.furBump;
             m.bumpScale = 0.018;
@@ -329,7 +351,9 @@ export class AssetLibrary {
           }
           m.needsUpdate = true;
         }
-      }
+        return m;
+      });
+      obj.material = Array.isArray(obj.material) ? upgradedMats : upgradedMats[0];
     });
 
     const wrapper = new THREE.Group();
