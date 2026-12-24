@@ -588,22 +588,21 @@ export class GameHUD {
       const a = state.appearance;
       this.modalEl.innerHTML = `
         <div class="modal-header">
-          <h2>👤 Herói & Aparência (Modelos 3D Rigged)</h2>
+          <h2>👤 Herói & Aparência (Modelos 3D AAA Rigged)</h2>
           <button class="close-btn" id="close-modal">Fechar</button>
         </div>
         <div class="grid-2">
           <div class="field-row"><span>Nome</span><input type="text" id="c-name" value="${a.name}" maxlength="18" /></div>
-          <div class="field-row"><span>Modelo 3D</span>
+          <div class="field-row"><span>Herói 3D</span>
             <select id="c-model">
-              <option value="adventurer_female" ${a.model === 'adventurer_female' ? 'selected' : ''}>Aventureira da Floresta</option>
-              <option value="adventurer_male" ${a.model === 'adventurer_male' ? 'selected' : ''}>Aventureiro Explorador</option>
-              <option value="medieval_female" ${a.model === 'medieval_female' ? 'selected' : ''}>Aldeã Medieval</option>
-              <option value="knight" ${a.model === 'knight' ? 'selected' : ''}>Cavaleiro Guardião</option>
+              <option value="paladin" ${a.model === 'paladin' ? 'selected' : ''}>Paladino Guardião (Armadura & Capa)</option>
+              <option value="ranger" ${a.model === 'ranger' ? 'selected' : ''}>Guardião da Floresta</option>
+              <option value="mage" ${a.model === 'mage' ? 'selected' : ''}>Mago Arcano</option>
             </select>
           </div>
-          <div class="field-row"><span>Matiz da Roupa</span><input type="color" id="c-tint" value="${a.tunicTint}" /></div>
+          <div class="field-row"><span>Matiz do Traje</span><input type="color" id="c-tint" value="${a.tunicTint}" /></div>
         </div>
-        <div style="font-size:11px;color:var(--text-muted)">Todos os modelos possuem malha esquelética completa (SkinnedMesh) com animações suaves de caminhada, corrida, salto, rolamento e interação.</div>
+        <div style="font-size:11px;color:var(--text-muted)">Modelos humanoides de alta fidelidade (~14.000 triângulos suaves PBR) com rosto, mãos, roupas detalhadas e animações esqueléticas suaves.</div>
       `;
 
       const sync = () => {
@@ -748,8 +747,8 @@ export class GameHUD {
         <div class="grid-2">
           <button class="hud-btn" data-tp="6.5,16.5,Clareira da Vila & Casa de Madeira">🏡 Casa & Ponte do Rio</button>
           <button class="hud-btn" data-tp="22,12,Terreno de Construção & Cavalo">🐴 Montaria & Terreno</button>
-          <button class="hud-btn" data-tp="1,-25,Clareira dos Cervos & Cachoeira">🦌 Cervos & Cachoeira</button>
-          <button class="hud-btn" data-tp="-32,-16,Bosque Antigo (Alcateia de Lobos)">🐺 Bosque dos Lobos</button>
+          <button class="hud-btn" data-tp="4,-21,Clareira dos Cervos & Cachoeira">🦌 Cervos & Cachoeira</button>
+          <button class="hud-btn" data-tp="-30,-9,Bosque Antigo (Alcateia de Lobos)">🐺 Bosque dos Lobos</button>
         </div>
       `;
 

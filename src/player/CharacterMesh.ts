@@ -3,17 +3,16 @@ import { HeroModelId, PlayerAnimState, PlayerAppearance } from '@shared/protocol
 import { AssetKey, AssetLibrary } from '../core/AssetLibrary';
 
 const MODEL_TO_ASSET: Record<HeroModelId, AssetKey> = {
-  adventurer_female: 'char_adventurer_f',
-  adventurer_male: 'char_adventurer_m',
-  medieval_female: 'char_medieval_f',
-  knight: 'char_knight',
+  paladin: 'char_paladin',
+  ranger: 'char_ranger',
+  mage: 'char_mage',
 };
 
 /**
- * Real Rigged Stylized Humanoid Character driven by THREE.AnimationMixer.
- * Uses professional CC0 glTF 2.0 skeletal meshes with smooth crossFadeTo blending
- * across embedded Idle, Walk, Run, Roll, Jump, Interact, Sword_Slash, and Wave clips.
- * Zero primitive capsule/sphere geometry.
+ * Commercial-Grade Stylized Fantasy Humanoid Character (~14,000 smooth PBR triangles).
+ * Powered by Mixamo skeletal rigs (Paladin, Ranger, Mage) with full face/hands/cloth anatomy,
+ * real AnimationMixer crossFadeTo blending across Idle, Walk, Run, Jump, Action, Wave clips,
+ * and a soft Ambient Occlusion ground contact shadow.
  */
 export class CharacterMesh {
   public readonly root = new THREE.Group();
@@ -31,6 +30,7 @@ export class CharacterMesh {
     private readonly fixedAssetKey?: AssetKey,
   ) {
     this.appearance = { ...initialAppearance };
+    this.root.add(this.assets.createContactShadow(0.72));
     this.root.add(this.modelHolder);
     this.rebuildModel();
   }
@@ -40,9 +40,7 @@ export class CharacterMesh {
       const exact = this.actions.get(candidate.toLowerCase());
       if (exact) return exact;
       for (const [k, act] of this.actions.entries()) {
-        if (k.endsWith('|' + candidate.toLowerCase()) || k.includes(candidate.toLowerCase())) {
-          return act;
-        }
+        if (k.includes(candidate.toLowerCase())) return act;
       }
     }
     return this.actions.values().next().value ?? null;
@@ -58,10 +56,9 @@ export class CharacterMesh {
     this.currentClipKey = '';
     this.modelHolder.clear();
 
-    const assetKey = this.fixedAssetKey ?? MODEL_TO_ASSET[this.appearance.model] ?? 'char_adventurer_f';
+    const assetKey = this.fixedAssetKey ?? MODEL_TO_ASSET[this.appearance.model] ?? 'char_paladin';
     const inst = this.assets.instantiate(assetKey);
 
-    // Apply optional non-destructive color tinting to tunic/accent materials
     const tunicTint = new THREE.Color(this.appearance.tunicTint || '#ffffff');
     const applyTint = this.appearance.tunicTint && this.appearance.tunicTint.toLowerCase() !== '#ffffff';
     if (applyTint) {
@@ -70,12 +67,9 @@ export class CharacterMesh {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           const cloned = mats.map((m) => {
             if (m instanceof THREE.MeshStandardMaterial) {
-              const name = m.name.toLowerCase();
-              if (name.includes('shirt') || name.includes('tunic') || name.includes('coat') || name.includes('cloth') || name.includes('main') || name.includes('armor')) {
-                const c = m.clone();
-                c.color.lerp(tunicTint, 0.55);
-                return c;
-              }
+              const c = m.clone();
+              c.color.lerp(tunicTint, 0.35);
+              return c;
             }
             return m;
           });
@@ -113,18 +107,18 @@ export class CharacterMesh {
     }
 
     const candidates: Record<string, string[]> = {
-      idle: ['Idle_Neutral', 'Idle', 'Idle_Sword'],
-      walk: ['Walk', 'Walking'],
-      run: ['Run', 'Walking'],
-      sprint: ['Run', 'Walking'],
-      jump: ['Jump', 'Roll', 'Run'],
-      fall: ['Jump', 'Idle_Neutral', 'Idle'],
+      idle: ['Idle'],
+      walk: ['Walk'],
+      run: ['Run', 'Walk'],
+      sprint: ['Run', 'Walk'],
+      jump: ['Jump', 'Run'],
+      fall: ['Jump', 'Idle'],
       swim: ['Walk', 'Idle'],
-      climb: ['Walk', 'Interact'],
-      gather: ['Sword_Slash', 'Interact', 'Punch_Right', 'Run_swordAttack'],
-      roll: ['Roll', 'Jump'],
-      sit: ['Idle_Neutral', 'Idle'],
-      wave: ['Wave', 'Interact', 'Idle'],
+      climb: ['Walk', 'Jump'],
+      gather: ['Action', 'Wave', 'Run'],
+      roll: ['Jump', 'Run'],
+      sit: ['Idle'],
+      wave: ['Wave', 'Action', 'Idle'],
     };
 
     const next = this.resolveClip(candidates[semantic] ?? ['Idle']);
@@ -145,12 +139,12 @@ export class CharacterMesh {
 
   public triggerGatherSwing(): void {
     this.oneShotTimer = 0.55;
-    this.playClip('gather', 0.1, 1.25, true);
+    this.playClip('gather', 0.1, 1.3, true);
   }
 
   public triggerRoll(): void {
     this.oneShotTimer = 0.55;
-    this.playClip('roll', 0.1, 1.2, true);
+    this.playClip('roll', 0.1, 1.25, true);
   }
 
   public triggerWave(): void {
@@ -158,10 +152,6 @@ export class CharacterMesh {
     this.playClip('wave', 0.15, 1.0, true);
   }
 
-  /**
-   * Advances skeletal AnimationMixer and applies subtle natural turn-banking
-   * & slope grounding so the character feels weighty and never stiff or sliding.
-   */
   public updateAnimation(
     dt: number,
     state: PlayerAnimState,
@@ -171,32 +161,20 @@ export class CharacterMesh {
   ): void {
     if (this.oneShotTimer > 0) {
       this.oneShotTimer = Math.max(0, this.oneShotTimer - dt);
-      if (this.oneShotTimer === 0) {
-        this.currentClipKey = '';
-      }
+      if (this.oneShotTimer === 0) this.currentClipKey = '';
     }
 
     if (this.oneShotTimer <= 0) {
-      if (state === 'sprint') {
-        this.playClip('sprint', 0.18, Math.max(1.1, moveSpeedRatio * 1.35));
-      } else if (state === 'run') {
-        this.playClip('run', 0.2, Math.max(0.85, moveSpeedRatio * 1.05));
-      } else if (state === 'walk') {
-        this.playClip('walk', 0.2, Math.max(0.75, moveSpeedRatio * 1.1));
-      } else if (state === 'jump' || state === 'fall') {
-        this.playClip(state, 0.14, 1.0);
-      } else if (state === 'swim') {
-        this.playClip('swim', 0.22, 0.85);
-      } else if (state === 'climb') {
-        this.playClip('climb', 0.16, 0.9);
-      } else if (state === 'sit') {
-        this.playClip('sit', 0.25, 0.65);
-      } else {
-        this.playClip('idle', 0.24, 1.0);
-      }
+      if (state === 'sprint') this.playClip('sprint', 0.18, Math.max(1.12, moveSpeedRatio * 1.32));
+      else if (state === 'run') this.playClip('run', 0.2, Math.max(0.88, moveSpeedRatio * 1.04));
+      else if (state === 'walk') this.playClip('walk', 0.2, Math.max(0.8, moveSpeedRatio * 1.1));
+      else if (state === 'jump' || state === 'fall') this.playClip(state, 0.14, 1.0);
+      else if (state === 'swim') this.playClip('swim', 0.22, 0.82);
+      else if (state === 'climb') this.playClip('climb', 0.16, 0.9);
+      else if (state === 'sit') this.playClip('sit', 0.25, 0.7);
+      else this.playClip('idle', 0.24, 1.0);
     }
 
-    // Subtle procedural turn lean + climbing/swimming posture adaptation
     const targetBank = THREE.MathUtils.clamp(-turnLean * 0.16, -0.22, 0.22);
     const targetPitch =
       state === 'swim'

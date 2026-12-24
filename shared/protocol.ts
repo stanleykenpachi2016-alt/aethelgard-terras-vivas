@@ -41,7 +41,7 @@ export type BuildingPieceType =
   | 'lantern_post'
   | 'storage_chest';
 
-export type HeroModelId = 'adventurer_female' | 'adventurer_male' | 'medieval_female' | 'knight';
+export type HeroModelId = 'paladin' | 'ranger' | 'mage';
 
 export interface PlayerAppearance {
   name: string;
@@ -379,7 +379,7 @@ export const BUILDING_CATALOG: BuildingCatalogEntry[] = [
 
 export const DEFAULT_APPEARANCE: PlayerAppearance = {
   name: 'Viajante',
-  model: 'adventurer_female',
+  model: 'paladin',
   tunicTint: '#ffffff',
   accentTint: '#ffffff',
 };

@@ -1,14 +1,11 @@
 import * as THREE from 'three';
 
-/**
- * Generates smooth, painterly-realistic procedural textures via HTML5 Canvas.
- * Avoids any pixelated or blocky aesthetic by using soft layered organic strokes.
- */
 function createCanvasTexture(
   size: number,
   draw: (ctx: CanvasRenderingContext2D, size: number) => void,
   repeatX = 1,
   repeatY = 1,
+  isLinear = false,
 ): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -20,7 +17,7 @@ function createCanvasTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.colorSpace = isLinear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
@@ -28,6 +25,9 @@ function createCanvasTexture(
 
 export interface ProceduralTextures {
   terrainDetail: THREE.CanvasTexture;
+  terrainBump: THREE.CanvasTexture;
+  furBump: THREE.CanvasTexture;
+  contactShadow: THREE.CanvasTexture;
   bark: THREE.CanvasTexture;
   woodPlank: THREE.CanvasTexture;
   stoneMasonry: THREE.CanvasTexture;
@@ -41,40 +41,102 @@ let cachedTextures: ProceduralTextures | null = null;
 export function getProceduralTextures(): ProceduralTextures {
   if (cachedTextures) return cachedTextures;
 
-  // Soft organic terrain micro-detail (multiplies with smooth biome vertex colors)
+  // Painterly high-detail BotW ground weave (rich grass brushstrokes, pebbles, clover mottling)
   const terrainDetail = createCanvasTexture(
-    256,
+    512,
     (ctx, s) => {
-      ctx.fillStyle = '#efefef';
+      ctx.fillStyle = '#dadcd4';
       ctx.fillRect(0, 0, s, s);
-      // Soft painterly mottled dabs for organic soil/grass grain
-      for (let i = 0; i < 1400; i++) {
-        const x = ((i * 73.13) % s);
-        const y = ((i * 131.71) % s);
-        const r = 3 + (i % 9);
-        const shade = 222 + ((i * 17) % 34);
-        ctx.fillStyle = `rgba(${shade}, ${shade + 2}, ${shade - 3}, 0.22)`;
+      // Layered painterly organic soil/moss blotches
+      for (let i = 0; i < 1200; i++) {
+        const x = (i * 137.5) % s;
+        const y = (i * 251.3) % s;
+        const r = 6 + (i % 18);
+        const shade = 195 + ((i * 23) % 52);
+        ctx.fillStyle = `rgba(${shade}, ${shade + 5}, ${shade - 8}, 0.24)`;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Fine organic grass-blade wisps
-      ctx.strokeStyle = 'rgba(185, 200, 175, 0.16)';
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i < 420; i++) {
-        const x = (i * 53.7) % s;
-        const y = (i * 97.3) % s;
+      // Painterly directional grass-blade strokes (Studio Ghibli / BotW look)
+      for (let i = 0; i < 2400; i++) {
+        const x = (i * 73.9) % s;
+        const y = (i * 193.1) % s;
+        const bright = i % 3 === 0;
+        ctx.strokeStyle = bright ? 'rgba(245, 250, 224, 0.28)' : 'rgba(128, 146, 114, 0.28)';
+        ctx.lineWidth = 1.4 + (i % 2) * 0.6;
         ctx.beginPath();
         ctx.moveTo(x, y);
-        ctx.quadraticCurveTo(x + 2, y - 5, x + ((i % 5) - 2), y - 9);
+        ctx.quadraticCurveTo(x + ((i % 7) - 3), y - 6, x + ((i % 9) - 4), y - 13);
         ctx.stroke();
       }
     },
-    34,
-    34,
+    32,
+    32,
   );
 
-  // Natural fibrous tree bark
+  // Micro-relief bump map for terrain soil, turf, and granite cliff strata
+  const terrainBump = createCanvasTexture(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#808080';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 1600; i++) {
+        const x = (i * 61.7) % s;
+        const y = (i * 109.3) % s;
+        const r = 2 + (i % 8);
+        const v = 85 + ((i * 37) % 110);
+        ctx.fillStyle = `rgba(${v}, ${v}, ${v}, 0.32)`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    },
+    32,
+    32,
+    true,
+  );
+
+  // Fine directional fur/coat bump map for realistic stylized Deer, Wolf, Fox & Horse surfaces
+  const furBump = createCanvasTexture(
+    256,
+    (ctx, s) => {
+      ctx.fillStyle = '#808080';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 2200; i++) {
+        const x = (i * 43.1) % s;
+        const y = (i * 89.7) % s;
+        const v = i % 2 === 0 ? 190 : 70;
+        ctx.strokeStyle = `rgba(${v}, ${v}, ${v}, 0.28)`;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 2, y + 9);
+        ctx.stroke();
+      }
+    },
+    6,
+    6,
+    true,
+  );
+
+  // Soft Ambient Occlusion contact shadow disc under characters, animals, and props
+  const contactShadow = createCanvasTexture(
+    128,
+    (ctx, s) => {
+      const grad = ctx.createRadialGradient(s / 2, s / 2, s * 0.08, s / 2, s / 2, s * 0.48);
+      grad.addColorStop(0, 'rgba(14, 24, 20, 0.56)');
+      grad.addColorStop(0.55, 'rgba(14, 24, 20, 0.25)');
+      grad.addColorStop(1, 'rgba(14, 24, 20, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, s, s);
+    },
+    1,
+    1,
+  );
+  contactShadow.wrapS = THREE.ClampToEdgeWrapping;
+  contactShadow.wrapT = THREE.ClampToEdgeWrapping;
+
   const bark = createCanvasTexture(
     256,
     (ctx, s) => {
@@ -98,7 +160,6 @@ export function getProceduralTextures(): ProceduralTextures {
     2,
   );
 
-  // Warm handcrafted oak wood planks
   const woodPlank = createCanvasTexture(
     256,
     (ctx, s) => {
@@ -111,7 +172,6 @@ export function getProceduralTextures(): ProceduralTextures {
         const tone = (p % 3) * 8 - 8;
         ctx.fillStyle = `rgb(${152 + tone}, ${109 + tone}, ${70 + tone})`;
         ctx.fillRect(0, y0, s, ph - 2);
-        // Wood grain waves
         ctx.strokeStyle = 'rgba(78, 48, 25, 0.22)';
         ctx.lineWidth = 1.4;
         for (let g = 0; g < 6; g++) {
@@ -129,7 +189,6 @@ export function getProceduralTextures(): ProceduralTextures {
     2,
   );
 
-  // Organic rounded fantasy stone masonry (river-stone / cut ashlar blend)
   const stoneMasonry = createCanvasTexture(
     256,
     (ctx, s) => {
@@ -159,7 +218,6 @@ export function getProceduralTextures(): ProceduralTextures {
     2,
   );
 
-  // Layered warm cedar roof shingles
   const roofShingle = createCanvasTexture(
     256,
     (ctx, s) => {
@@ -186,7 +244,6 @@ export function getProceduralTextures(): ProceduralTextures {
     2,
   );
 
-  // Warm stucco plaster for timber-frame cottage walls
   const plaster = createCanvasTexture(
     256,
     (ctx, s) => {
@@ -206,7 +263,6 @@ export function getProceduralTextures(): ProceduralTextures {
     1,
   );
 
-  // Smooth circular radial-glow sprite for waterfall mist, fireflies, stars, and snow
   const softParticle = createCanvasTexture(
     64,
     (ctx, s) => {
@@ -224,6 +280,17 @@ export function getProceduralTextures(): ProceduralTextures {
   softParticle.wrapS = THREE.ClampToEdgeWrapping;
   softParticle.wrapT = THREE.ClampToEdgeWrapping;
 
-  cachedTextures = { terrainDetail, bark, woodPlank, stoneMasonry, roofShingle, plaster, softParticle };
+  cachedTextures = {
+    terrainDetail,
+    terrainBump,
+    furBump,
+    contactShadow,
+    bark,
+    woodPlank,
+    stoneMasonry,
+    roofShingle,
+    plaster,
+    softParticle,
+  };
   return cachedTextures;
 }

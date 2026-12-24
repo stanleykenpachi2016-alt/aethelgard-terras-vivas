@@ -139,6 +139,8 @@ export class EcosystemManager {
   ): AnimalEntity {
     const inst = this.assets.instantiate(SPECIES_ASSET[species]);
     inst.root.position.copy(pos);
+    const shadowRad = species === 'horse' || species === 'cow' ? 1.15 : species === 'stag' || species === 'deer' ? 0.92 : 0.68;
+    inst.root.add(this.assets.createContactShadow(shadowRad));
     this.group.add(inst.root);
 
     const mixer = new THREE.AnimationMixer(inst.root);
@@ -179,17 +181,17 @@ export class EcosystemManager {
     const rand = seededRandom(9012);
 
     // 1. Hero Stag & Deer herd grazing on dry grassy glade across the crystal river
-    this.spawnAnimal('stag_0', 'stag', 'Cervo Galheiro', new THREE.Vector3(-5, this.terrain.getHeight(-5, -27), -27));
-    this.spawnAnimal('deer_0', 'deer', 'Corça da Mata', new THREE.Vector3(-9.5, this.terrain.getHeight(-9.5, -28.5), -28.5));
+    this.spawnAnimal('stag_0', 'stag', 'Cervo Galheiro', new THREE.Vector3(6.5, this.terrain.getHeight(6.5, -24), -24));
+    this.spawnAnimal('deer_0', 'deer', 'Corça da Mata', new THREE.Vector3(10.5, this.terrain.getHeight(10.5, -25.5), -25.5));
     for (let i = 1; i < 4; i++) {
       const p = this.pickValidPoint(rand, -30, 8, 22);
       this.spawnAnimal(`deer_${i}`, i === 1 ? 'stag' : 'deer', i === 1 ? 'Cervo Galheiro' : 'Corça', p);
     }
 
-    // 2. Pack of Rigged Wolves prowling the northern & western Deep Forest
-    this.spawnAnimal('wolf_0', 'wolf', 'Lobo Cinzento', new THREE.Vector3(-34, this.terrain.getHeight(-34, -22), -22));
+    // 2. Pack of Rigged Wolves prowling the western pine glade & Deep Forest
+    this.spawnAnimal('wolf_0', 'wolf', 'Lobo Cinzento', new THREE.Vector3(-28, this.terrain.getHeight(-28, -14), -14));
     for (let i = 1; i < 3; i++) {
-      const p = this.pickValidPoint(rand, -44, -8, 22);
+      const p = this.pickValidPoint(rand, -40, -10, 20);
       this.spawnAnimal(`wolf_${i}`, 'wolf', 'Lobo da Floresta', p);
     }
 

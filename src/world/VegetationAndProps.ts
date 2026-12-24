@@ -55,8 +55,13 @@ export class VegetationAndProps {
     const hz = this.terrain.cottageCenter.y;
     this.placeHeroAsset('bld_house_1', hx, hz, { scale: 1.08, rotY: 0.58, sink: 0.25, colliderRadius: 4.4 });
 
-    // Second cozy wooden cabin across the river
-    this.placeHeroAsset('bld_house_2', -16, -34, { scale: 1.0, rotY: 0.35, sink: 0.25, colliderRadius: 4.5 });
+    // Second cozy wooden cabin on dry northern terrace well away from river edge
+    this.placeHeroAsset('bld_house_2', this.terrain.secondCottageCenter.x, this.terrain.secondCottageCenter.y, {
+      scale: 1.0,
+      rotY: 0.48,
+      sink: 0.25,
+      colliderRadius: 4.5,
+    });
 
     // 2. Arched Stone & Timber Footbridge spanning the crystal river
     const bx = this.terrain.bridgeCenter.x;
@@ -102,14 +107,15 @@ export class VegetationAndProps {
     }
     this.group.add(this.assets.buildInstancedGroup('bld_fence', fenceMatrices, true));
 
-    // 6. Hero Stylized Oak & Birch framing the dry banks by the bridge (verified dry ground > 1.5m)
-    this.placeHeroAsset('nat_tree_3', 13.5, -2.5, { scale: 1.15, rotY: 0.9, sink: 0.2, colliderRadius: 0.85 });
-    this.placeHeroAsset('nat_birch_3', -12.5, -19.5, { scale: 1.1, rotY: 2.3, sink: 0.2, colliderRadius: 0.8 });
+    // 6. Hero 3-Species Stylized Trees framing the dry riverbanks & cottage clearing
+    this.placeHeroAsset('nat_tree_3', 13.5, -2.5, { scale: 1.18, rotY: 0.9, sink: 0.2, colliderRadius: 0.85 });
+    this.placeHeroAsset('nat_birch_3', -12.5, -19.5, { scale: 1.12, rotY: 2.3, sink: 0.2, colliderRadius: 0.8 });
+    this.placeHeroAsset('nat_pine_1', -17.5, -4.5, { scale: 1.15, rotY: 1.4, sink: 0.2, colliderRadius: 0.85 });
   }
 
   private populateStylizedForest(): void {
     const rand = seededRandom(8421);
-    // Prioritize crisp, lightweight painterly trees (3.1k-4.9k tris) for mobile 60fps
+    // 3 distinct rich tree species: Broadleaf Oak, Silver-Golden Birch, Towering Alpine Pine
     const treeKeys: AssetKey[] = [
       'nat_tree_5',
       'nat_tree_3',
@@ -124,26 +130,25 @@ export class VegetationAndProps {
     const placedTrees: Array<[number, number]> = [];
     let count = 0;
 
-    for (let attempt = 0; attempt < 650 && count < 58; attempt++) {
-      // Concentrate lush forest ring within 82m of the central valley & river
-      const x = (rand() - 0.5) * 164;
-      const z = (rand() - 0.5) * 164;
+    for (let attempt = 0; attempt < 900 && count < 78; attempt++) {
+      const x = (rand() - 0.5) * 168;
+      const z = (rand() - 0.5) * 168;
       const y = this.terrain.getHeight(x, z);
 
-      if (y < WATER_LEVEL + 1.05 || y > 24) continue;
+      if (y < WATER_LEVEL + 1.15 || y > 24) continue;
       if (this.terrain.getSlope(x, z) > 0.36) continue;
       if (this.terrain.getPathFactor(x, z) > 0.1) continue;
-      if (this.terrain.getRiverFactor(x, z) > 0.22) continue;
+      if (this.terrain.getRiverFactor(x, z) > 0.2) continue;
 
-      if (Math.hypot(x - this.terrain.spawnPoint.x, z - this.terrain.spawnPoint.y) < 10.5) continue;
-      if (Math.hypot(x - this.terrain.cottageCenter.x, z - this.terrain.cottageCenter.y) < 11.5) continue;
-      if (Math.hypot(x - this.terrain.bridgeCenter.x, z - this.terrain.bridgeCenter.y) < 10.0) continue;
-      if (Math.hypot(x - this.terrain.buildMeadowCenter.x, z - this.terrain.buildMeadowCenter.y) < 12.5) continue;
-      if (Math.hypot(x + 16, z + 34) < 9.5) continue;
+      if (Math.hypot(x - this.terrain.spawnPoint.x, z - this.terrain.spawnPoint.y) < 9.5) continue;
+      if (Math.hypot(x - this.terrain.cottageCenter.x, z - this.terrain.cottageCenter.y) < 10.5) continue;
+      if (Math.hypot(x - this.terrain.secondCottageCenter.x, z - this.terrain.secondCottageCenter.y) < 9.5) continue;
+      if (Math.hypot(x - this.terrain.bridgeCenter.x, z - this.terrain.bridgeCenter.y) < 9.5) continue;
+      if (Math.hypot(x - this.terrain.buildMeadowCenter.x, z - this.terrain.buildMeadowCenter.y) < 11.5) continue;
 
       let tooClose = false;
       for (const [tx, tz] of placedTrees) {
-        if (Math.hypot(x - tx, z - tz) < 8.5) {
+        if (Math.hypot(x - tx, z - tz) < 7.4) {
           tooClose = true;
           break;
         }
@@ -151,13 +156,13 @@ export class VegetationAndProps {
       if (tooClose) continue;
 
       let key: AssetKey;
-      if (y > 8.5) {
-        key = rand() < 0.7 ? 'nat_pine_1' : 'nat_tree_3';
+      if (y > 8.2) {
+        key = rand() < 0.72 ? 'nat_pine_1' : 'nat_tree_3';
       } else {
         key = treeKeys[Math.floor(rand() * treeKeys.length)];
       }
 
-      const scale = 0.92 + rand() * 0.42;
+      const scale = 0.95 + rand() * 0.48;
       dummy.position.set(x, y - 0.25, z);
       dummy.rotation.set(0, rand() * Math.PI * 2, 0);
       dummy.scale.setScalar(scale);
@@ -180,31 +185,33 @@ export class VegetationAndProps {
 
     const floraKeys: AssetKey[] = [
       'nat_bush_flowers',
+      'nat_bush_large_flowers',
       'nat_fern_1',
       'nat_flower_1',
       'nat_flower_3',
-      'nat_grass_tall',
+      'nat_flower_4',
       'nat_mushroom_red',
     ];
     const floraBuckets = new Map<AssetKey, THREE.Matrix4[]>();
     for (const k of floraKeys) floraBuckets.set(k, []);
 
     let placedFlora = 0;
-    for (let attempt = 0; attempt < 550 && placedFlora < 96; attempt++) {
-      const x = (rand() - 0.5) * 108;
-      const z = (rand() - 0.5) * 108;
+    for (let attempt = 0; attempt < 720 && placedFlora < 130; attempt++) {
+      const x = (rand() - 0.5) * 116;
+      const z = (rand() - 0.5) * 116;
       const y = this.terrain.getHeight(x, z);
 
       if (y < WATER_LEVEL + 0.55 || y > 16) continue;
       if (this.terrain.getSlope(x, z) > 0.34) continue;
-      if (this.terrain.getPathFactor(x, z) > 0.24) continue;
+      if (this.terrain.getPathFactor(x, z) > 0.22) continue;
       if (Math.hypot(x - this.terrain.cottageCenter.x, z - this.terrain.cottageCenter.y) < 5.6) continue;
+      if (Math.hypot(x - this.terrain.secondCottageCenter.x, z - this.terrain.secondCottageCenter.y) < 5.6) continue;
       if (Math.hypot(x - this.terrain.bridgeCenter.x, z - this.terrain.bridgeCenter.y) < 5.2) continue;
 
       const key = floraKeys[Math.floor(rand() * floraKeys.length)];
       dummy.position.set(x, y - 0.06, z);
       dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-      dummy.scale.setScalar(0.85 + rand() * 0.55);
+      dummy.scale.setScalar(0.88 + rand() * 0.52);
       dummy.updateMatrix();
       floraBuckets.get(key)!.push(dummy.matrix.clone());
       placedFlora++;
@@ -219,7 +226,7 @@ export class VegetationAndProps {
     for (const k of rockKeys) rockBuckets.set(k, []);
 
     let placedRocks = 0;
-    for (let attempt = 0; attempt < 240 && placedRocks < 36; attempt++) {
+    for (let attempt = 0; attempt < 260 && placedRocks < 42; attempt++) {
       const x = (rand() - 0.5) * 145;
       const z = (rand() - 0.5) * 145;
       const y = this.terrain.getHeight(x, z);
@@ -227,11 +234,12 @@ export class VegetationAndProps {
       if (this.terrain.getPathFactor(x, z) > 0.16) continue;
       if (Math.hypot(x - this.terrain.spawnPoint.x, z - this.terrain.spawnPoint.y) < 7) continue;
       if (Math.hypot(x - this.terrain.cottageCenter.x, z - this.terrain.cottageCenter.y) < 7) continue;
+      if (Math.hypot(x - this.terrain.secondCottageCenter.x, z - this.terrain.secondCottageCenter.y) < 7) continue;
       if (Math.hypot(x - this.terrain.bridgeCenter.x, z - this.terrain.bridgeCenter.y) < 6.5) continue;
 
       const isRiverside = this.terrain.getRiverFactor(x, z) > 0.15;
       const key = isRiverside && rand() < 0.45 ? 'nat_pebble_1' : rockKeys[Math.floor(rand() * 2)];
-      const scale = key === 'nat_pebble_1' ? 1.1 + rand() * 0.9 : 0.75 + rand() * 1.15;
+      const scale = key === 'nat_pebble_1' ? 1.1 + rand() * 0.9 : 0.78 + rand() * 1.15;
       dummy.position.set(x, y - 0.22, z);
       dummy.rotation.set(0, rand() * Math.PI * 2, 0);
       dummy.scale.setScalar(scale);

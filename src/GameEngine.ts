@@ -19,11 +19,12 @@ import { MultiplayerClient } from './network/MultiplayerClient';
 import { PlayerController } from './player/PlayerController';
 import { ResourceManager } from './resources/ResourceManager';
 import { GameHUD } from './ui/GameHUD';
+import { GrassField } from './world/GrassField';
 import { VegetationAndProps } from './world/VegetationAndProps';
 import { WaterSystem } from './world/WaterSystem';
 import { WATER_LEVEL, WorldTerrain } from './world/WorldTerrain';
 
-const SAVE_KEY = 'aethelgard_terras_vivas_v2_save';
+const SAVE_KEY = 'aethelgard_terras_vivas_v3_save';
 
 interface SavedProfile {
   appearance: PlayerAppearance;
@@ -36,14 +37,6 @@ interface SavedProfile {
   professions?: Partial<Record<ProfessionId, { xp: number; level: number }>>;
 }
 
-/**
- * Core GameEngine orchestrating the Milestone 1 Stylized Fantasy Vertical Slice:
- * - Async glTF 2.0 / GLB AssetLibrary preloading with stylized loading overlay.
- * - Real IBL reflections via PMREMGenerator + RoomEnvironment & ACESFilmic tone mapping.
- * - Forest biome, flowing crystal river, wooden bridge, detailed Hero Cottage, rigged
- *   character + animations, rigged deer/wolf/fox/horse/cow AI, living village NPCs,
- *   modular building with Move mode, farming plots, 11 professions, and multiplayer sync.
- */
 export class GameEngine {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
@@ -51,6 +44,7 @@ export class GameEngine {
   private readonly assets = new AssetLibrary();
 
   private terrain!: WorldTerrain;
+  private grassField!: GrassField;
   private water!: WaterSystem;
   private flora!: VegetationAndProps;
   private atmosphere!: AtmosphereSystem;
@@ -149,6 +143,9 @@ export class GameEngine {
     // Build vertical slice world subsystems
     this.terrain = new WorldTerrain(5129);
     this.scene.add(this.terrain.mesh);
+
+    this.grassField = new GrassField(this.terrain);
+    this.scene.add(this.grassField.mesh);
 
     this.water = new WaterSystem(this.terrain);
     this.scene.add(this.water.group);
@@ -777,6 +774,14 @@ export class GameEngine {
         this.atmosphere.sunColor,
         this.atmosphere.skyColor,
         this.atmosphere.fogColor,
+      );
+      this.grassField.update(
+        elapsed,
+        this.atmosphere.windStrength,
+        this.atmosphere.season,
+        this.atmosphere.sunColor,
+        this.atmosphere.fogColor,
+        this.atmosphere.nightFactor,
       );
       this.flora.update(elapsed, this.atmosphere.nightFactor);
       this.ecosystem.update(

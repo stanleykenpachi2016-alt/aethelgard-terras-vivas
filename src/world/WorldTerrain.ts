@@ -14,11 +14,10 @@ export interface CircleCollider {
 }
 
 /**
- * Stylized Fantasy Forest Valley Terrain (Vertical Slice):
- * - Smooth high-resolution continuous heightfield (220x220 segments, zero blocky voxels).
- * - Rich Breath-of-the-Wild painterly color palette: sunlit emerald meadow, deep mossy
- *   woodland floor, golden dirt trail, riverside sand/pebbles, and warm alpine granite cliffs.
- * - Includes walkable arched bridge elevation support and solid obstacle colliders.
+ * High-Craft Stylized Fantasy Forest Valley Terrain:
+ * - Rich Breath-of-the-Wild / Legends of Runeterra palette with deep emerald/olive turf,
+ *   warm woodland soil trails, riverbeds, chiseled granite cliff strata, micro-bump relief,
+ *   and baked ambient occlusion darkening in crevices & cottage foundations.
  */
 export class WorldTerrain {
   public readonly noise: OrganicNoise;
@@ -26,6 +25,7 @@ export class WorldTerrain {
   public readonly waterfallOrigin = new THREE.Vector3(-26, 15.5, -52);
   public readonly bridgeCenter = new THREE.Vector2(4, -9.5);
   public readonly cottageCenter = new THREE.Vector2(-11, 5);
+  public readonly secondCottageCenter = new THREE.Vector2(-23, -39);
   public readonly buildMeadowCenter = new THREE.Vector2(23, 12);
   public readonly spawnPoint = new THREE.Vector2(6.5, 16.5);
   public readonly colliders: CircleCollider[] = [];
@@ -39,12 +39,10 @@ export class WorldTerrain {
     this.colliders.push({ x, z, radius });
   }
 
-  /** River centerline Z coordinate flowing gently west-to-east across the forest valley */
   public getRiverCenterZ(x: number): number {
     return -10.5 + Math.sin(x * 0.042) * 11.5 - smoothstep(-10, -52, x) * 32;
   }
 
-  /** 0..1 proximity mask to the flowing crystal river */
   public getRiverFactor(x: number, z: number): number {
     const rz = this.getRiverCenterZ(x);
     const dist = Math.abs(z - rz);
@@ -52,15 +50,12 @@ export class WorldTerrain {
     return 1 - smoothstep(width * 0.42, width * 1.45, dist);
   }
 
-  /** 0..1 proximity mask to the sunlit dirt road running past cottage, across bridge, into deep woods */
   public getPathFactor(x: number, z: number): number {
-    // North-south trail crossing the bridge at x ≈ 4 + slight organic curve
     const roadX = 4.0 + Math.sin((z + 9.5) * 0.045) * 5.2;
     const distMain = Math.abs(x - roadX);
     const mainFade = smoothstep(-58, -44, z) * (1 - smoothstep(46, 62, z));
-    const mainPath = (1 - smoothstep(1.6, 3.6, distMain)) * mainFade;
+    const mainPath = (1 - smoothstep(1.5, 3.4, distMain)) * mainFade;
 
-    // Short branch path leading to the Hero Cottage porch
     const branchDist = Math.hypot((x + 4) * 0.7, (z - 10.5) * 1.15);
     const branchPath = 1 - smoothstep(2.2, 5.2, branchDist);
 
@@ -88,43 +83,45 @@ export class WorldTerrain {
     }
   }
 
-  /** Analytical smooth ground elevation */
   public getHeight(x: number, z: number): number {
     const broad = this.noise.warpedFbm(x * 0.011, z * 0.011, 0.45);
     const med = this.noise.fbm(x * 0.028 + 7.2, z * 0.028 - 4.8, 4);
     const fine = this.noise.noise2D(x * 0.09, z * 0.09) * 0.25;
 
-    // Gentle rolling forest floor
     let h = 2.9 + broad * 6.8 + med * 2.1 + fine;
 
-    // Scenic enclosing forested ridges along valley rim (natural horizon silhouette like BotW)
     const radial = Math.hypot(x * 0.92, z * 0.92);
     const valleyRim = smoothstep(56, 128, radial);
     const ridge = this.noise.ridged(x * 0.018 + 3.1, z * 0.018 - 2.4, 4);
     h += valleyRim * (14.5 + ridge * 24.0);
 
-    // Extra dramatic cliff behind the northern waterfall
     const wfBehind = Math.hypot((x - this.waterfallOrigin.x) * 0.72, (z - (this.waterfallOrigin.z - 8)) * 0.85);
     if (wfBehind < 24) {
-      const cliffT = (1 - smoothstep(6, 24, wfBehind)) * (1 - smoothstep(this.waterfallOrigin.z - 3, this.waterfallOrigin.z + 3, z));
+      const cliffT =
+        (1 - smoothstep(6, 24, wfBehind)) *
+        (1 - smoothstep(this.waterfallOrigin.z - 3, this.waterfallOrigin.z + 3, z));
       h = Math.max(h, lerp(h, 16.8 + med * 1.6, cliffT));
     }
 
-    // Smoothly level the village cottage clearing & player homestead meadow
     const villageDist = Math.hypot((x - 4) * 0.78, (z - 10) * 0.95);
     if (villageDist < 34) {
       const t = (1 - smoothstep(14, 34, villageDist)) * 0.72;
       h = lerp(h, 2.35 + med * 0.35, t);
     }
 
-    // Carve serene pond widening just west of the bridge
+    // Dry terrace for second northern forest cottage well away from river curve
+    const c2Dist = Math.hypot(x - this.secondCottageCenter.x, z - this.secondCottageCenter.y);
+    if (c2Dist < 11) {
+      const t2 = (1 - smoothstep(5, 11, c2Dist)) * 0.85;
+      h = lerp(h, 3.4, t2);
+    }
+
     const pondDist = Math.hypot((x + 18) / 17, (z + 24) / 14);
     if (pondDist < 1.3) {
       const pt = 1 - smoothstep(0.55, 1.3, pondDist);
       h = lerp(h, -2.8, pt);
     }
 
-    // Carve crystal river channel smoothly
     const river = this.getRiverFactor(x, z);
     if (river > 0.001) {
       h = lerp(h, -1.95, river * 0.96);
@@ -133,7 +130,6 @@ export class WorldTerrain {
     return h;
   }
 
-  /** Walkable elevation including arched wooden footbridge deck spanning the river */
   public getWalkableHeight(x: number, z: number): number {
     const ground = this.getHeight(x, z);
     const dx = Math.abs(x - this.bridgeCenter.x);
@@ -160,7 +156,7 @@ export class WorldTerrain {
   }
 
   private buildTerrainMesh(): THREE.Mesh {
-    const segments = 144;
+    const segments = 152;
     const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
     geo.rotateX(-Math.PI / 2);
 
@@ -168,16 +164,17 @@ export class WorldTerrain {
     const count = pos.count;
     const colors = new Float32Array(count * 3);
 
-    // Breath of the Wild / Legends of Runeterra sunlit painterly palette
-    const colSunlitGrass = new THREE.Color('#6ca846');
-    const colLushEmerald = new THREE.Color('#4b853d');
-    const colDeepMoss = new THREE.Color('#396939');
-    const colWarmMeadow = new THREE.Color('#86b54f');
-    const colDirtPath = new THREE.Color('#b69262');
-    const colRiverSand = new THREE.Color('#ccb487');
-    const colRiverBed = new THREE.Color('#49635d');
-    const colCliffRock = new THREE.Color('#7a7d78');
-    const colCliffShadow = new THREE.Color('#53595c');
+    // Saturated, rich Breath-of-the-Wild & Legends of Runeterra ground palette (zero chalky mint!)
+    const colDeepEmerald = new THREE.Color('#2c5e25');
+    const colSunlitMeadow = new THREE.Color('#4d8731');
+    const colGoldenTurf = new THREE.Color('#6f9b37');
+    const colForestMoss = new THREE.Color('#244d26');
+    const colWarmSoil = new THREE.Color('#8f6944');
+    const colTrailPebble = new THREE.Color('#70553c');
+    const colRiverSand = new THREE.Color('#a68f68');
+    const colRiverBed = new THREE.Color('#2c4746');
+    const colCliffWarm = new THREE.Color('#6a6c66');
+    const colCliffDark = new THREE.Color('#3f464b');
 
     const cTmp = new THREE.Color();
 
@@ -196,36 +193,44 @@ export class WorldTerrain {
       const z = pos.getZ(i);
       const slope = 1 - normals.getY(i);
 
-      const n1 = clamp(this.noise.fbm(x * 0.04, z * 0.04, 3) * 0.5 + 0.5, 0, 1);
-      const n2 = clamp(this.noise.noise2D(x * 0.11, z * 0.11) * 0.5 + 0.5, 0, 1);
-      const clearingT = 1 - smoothstep(14, 46, Math.hypot(x - 4, z - 8));
+      const n1 = clamp(this.noise.fbm(x * 0.038, z * 0.038, 3) * 0.5 + 0.5, 0, 1);
+      const n2 = clamp(this.noise.noise2D(x * 0.12, z * 0.12) * 0.5 + 0.5, 0, 1);
+      const clearingT = 1 - smoothstep(16, 52, Math.hypot(x - 4, z - 8));
 
-      cTmp.copy(colLushEmerald).lerp(colDeepMoss, (1 - clearingT) * (0.4 + 0.45 * n1));
-      cTmp.lerp(colSunlitGrass, clearingT * 0.62);
-      cTmp.lerp(colWarmMeadow, smoothstep(0.55, 0.9, n1) * 0.42 * clearingT);
-      cTmp.lerp(colDeepMoss, smoothstep(0.65, 0.95, n2) * 0.2);
+      cTmp.copy(colDeepEmerald).lerp(colForestMoss, (1 - clearingT) * (0.45 + 0.4 * n1));
+      cTmp.lerp(colSunlitMeadow, clearingT * 0.65);
+      cTmp.lerp(colGoldenTurf, smoothstep(0.52, 0.9, n1) * 0.42);
+      cTmp.lerp(colForestMoss, smoothstep(0.68, 0.95, n2) * 0.25);
 
-      // Sunlit golden dirt trail
+      // Textured dirt/pebble village path
       const pathT = this.getPathFactor(x, z);
       if (pathT > 0.01 && y > 0.8) {
-        cTmp.lerp(colDirtPath, pathT * 0.85);
+        const pathTone = colWarmSoil.clone().lerp(colTrailPebble, n2 * 0.55);
+        cTmp.lerp(pathTone, pathT * 0.88);
       }
 
-      // Warm pebble & sandy riverbank
-      if (y < 1.45) {
-        const sandT = 1 - smoothstep(0.15, 1.45, y);
-        cTmp.lerp(colRiverSand, sandT * 0.85);
-        if (y < -0.15) {
-          cTmp.lerp(colRiverBed, smoothstep(-0.15, -2.0, y) * 0.78);
+      // Damp riverbanks & submerged river stone bed
+      if (y < 1.35) {
+        const sandT = 1 - smoothstep(0.15, 1.35, y);
+        cTmp.lerp(colRiverSand, sandT * 0.78);
+        if (y < -0.1) {
+          cTmp.lerp(colRiverBed, smoothstep(-0.1, -1.8, y) * 0.85);
         }
       }
 
-      // Warm stylized granite cliffs on steep slopes & highlands
-      const rockT = smoothstep(0.16, 0.34, slope);
+      // Chiseled granite cliff faces on slopes
+      const rockT = smoothstep(0.15, 0.33, slope);
       if (rockT > 0.01) {
-        const cliff = colCliffRock.clone().lerp(colCliffShadow, clamp(slope * 1.3, 0, 1));
+        const strata = 0.5 + 0.5 * Math.sin(y * 1.9 + n1 * 4.0);
+        const cliff = colCliffWarm.clone().lerp(colCliffDark, clamp(slope * 1.25 + strata * 0.28, 0, 1));
         cTmp.lerp(cliff, rockT);
       }
+
+      // Baked Ambient Occlusion darkening around cottages & damp hollows
+      const c1AO = 1 - smoothstep(3.5, 7.2, Math.hypot(x - this.cottageCenter.x, z - this.cottageCenter.y));
+      const c2AO = 1 - smoothstep(3.5, 7.2, Math.hypot(x - this.secondCottageCenter.x, z - this.secondCottageCenter.y));
+      const ao = 1 - Math.max(c1AO, c2AO) * 0.32 - smoothstep(0.0, 0.28, slope) * 0.12;
+      cTmp.multiplyScalar(clamp(ao, 0.58, 1.0));
 
       colors[i * 3] = cTmp.r;
       colors[i * 3 + 1] = cTmp.g;
@@ -238,9 +243,11 @@ export class WorldTerrain {
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: textures.terrainDetail,
-      roughness: 0.9,
+      bumpMap: textures.terrainBump,
+      bumpScale: 0.32,
+      roughness: 0.88,
       metalness: 0.0,
-      envMapIntensity: 0.4,
+      envMapIntensity: 0.45,
     });
 
     const mesh = new THREE.Mesh(geo, mat);

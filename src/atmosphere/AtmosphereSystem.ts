@@ -18,8 +18,8 @@ export class AtmosphereSystem {
   public readonly hemiLight: THREE.HemisphereLight;
   public readonly fog: THREE.Fog;
 
-  /** Starts at golden mid-morning (10:00) for crisp painterly BotW shadows */
-  public worldTime = 10.0;
+  /** Starts at golden afternoon (15:25) for sculptural BotW sunlight & rich warm/cool shadows */
+  public worldTime = 15.4;
   public timeSpeed = 1.0;
   public season: SeasonType = 'spring';
   public weather: WeatherType = 'clear';
@@ -27,9 +27,9 @@ export class AtmosphereSystem {
   public windStrength = 1.0;
 
   public readonly sunDirection = new THREE.Vector3(0.45, 0.72, 0.32).normalize();
-  public readonly sunColor = new THREE.Color('#fff5dc');
-  public readonly skyColor = new THREE.Color('#7bc6ee');
-  public readonly fogColor = new THREE.Color('#bde2f4');
+  public readonly sunColor = new THREE.Color('#ffe2a8');
+  public readonly skyColor = new THREE.Color('#6ec0ec');
+  public readonly fogColor = new THREE.Color('#a8d8f0');
   public nightFactor = 0;
 
   private readonly skyUniforms: Record<string, THREE.IUniform>;
@@ -52,12 +52,12 @@ export class AtmosphereSystem {
   constructor(scene: THREE.Scene, isMobile = false) {
     this.group.name = 'DynamicAtmosphereSystem';
 
-    // Cool azure sky / warm moss ground hemisphere light (BotW shadow tint)
-    this.hemiLight = new THREE.HemisphereLight('#9fd9f8', '#526b42', 0.95);
+    // Cool cerulean sky vs deep emerald forest bounce (BotW painterly contrast)
+    this.hemiLight = new THREE.HemisphereLight('#78c6f2', '#2d4728', 0.88);
     this.group.add(this.hemiLight);
 
-    // High-resolution tightly framed directional sun shadows following player
-    this.sunLight = new THREE.DirectionalLight('#fff5db', 2.25);
+    // Golden-hour sculptural directional sun casting crisp soft shadows
+    this.sunLight = new THREE.DirectionalLight('#ffdfa0', 2.55);
     this.sunLight.castShadow = true;
     const shadowRes = isMobile ? 1024 : 1024;
     this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);

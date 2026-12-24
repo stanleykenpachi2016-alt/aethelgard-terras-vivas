@@ -177,7 +177,7 @@ export class ResourceManager {
         name: 'Bento',
         title: 'Mercador da Vila',
         role: 'merchant',
-        asset: 'char_merchant',
+        asset: 'char_mage',
         waypoints: [
           { x: 10.5, z: 6.2, pause: 8 },
           { x: 4.5, z: 11.5, pause: 5 },
@@ -194,7 +194,7 @@ export class ResourceManager {
         name: 'Clara',
         title: 'Carpinteira & Artesã',
         role: 'carpenter',
-        asset: 'char_medieval_f',
+        asset: 'char_ranger',
         waypoints: [
           { x: -4.2, z: 9.2, pause: 7 },
           { x: -2.0, z: 13.5, pause: 5 },
@@ -210,12 +210,12 @@ export class ResourceManager {
         name: 'Aldric',
         title: 'Guarda Florestal',
         role: 'ranger',
-        asset: 'char_adventurer_m',
+        asset: 'char_paladin',
         waypoints: [
           { x: 4.0, z: -19.0, pause: 6 },
           { x: 4.0, z: -9.5, pause: 4 },
           { x: 3.5, z: 2.5, pause: 5 },
-          { x: -6.5, z: -24.0, pause: 7 },
+          { x: -2.5, z: -23.0, pause: 7 },
         ],
         dialogues: [
           'Os cervos costumam descer ao Rio Esmeralda para beber água ao entardecer. Cuidado com os lobos no Bosque Antigo!',
