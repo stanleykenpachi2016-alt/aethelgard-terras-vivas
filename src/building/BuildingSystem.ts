@@ -6,8 +6,9 @@ import {
   BuildingPieceType,
   InventoryMap,
 } from '@shared/protocol';
+import { AssetKey, AssetLibrary } from '../core/AssetLibrary';
 import { getProceduralTextures } from '../core/Textures';
-import { WATER_LEVEL, WorldTerrain } from '../world/WorldTerrain';
+import { CircleCollider, WATER_LEVEL, WorldTerrain } from '../world/WorldTerrain';
 
 interface PlacedBuilding {
   data: BuildingPieceData;
@@ -19,35 +20,52 @@ interface PlacedBuilding {
   windowGlowMat?: THREE.MeshStandardMaterial;
 }
 
+const GLB_PIECE_ASSETS: Partial<Record<BuildingPieceType, AssetKey>> = {
+  fence: 'bld_fence',
+  bed: 'int_bed_single',
+  bed_king: 'int_bed_king',
+  table: 'int_table',
+  chair: 'int_chair',
+  fireplace: 'int_fireplace',
+  shelf: 'int_shelf',
+  storage_chest: 'bld_crate',
+};
+
 /**
- * Modular architectural construction system (ZERO Minecraft cubes).
- * Supports 13 fantasy timber-frame, stonework, shingled roof, and interactive furniture pieces
- * with real-time placement holograms, socket snapping, rotation, demolition, doors, beds, and campfires.
+ * Complete Modular House Construction System (Milestone 1):
+ * - 22 distinct modular components: Wooden/Stone Foundations, Floors, Timber/Stone/Half/Window/Door Walls,
+ *   Cedar Gable & Slate Roofs, Columns, Stairs, Balconies, Rustic Fences, Lanterns, and REAL 3D GLB Furniture.
+ * - Placement hologram + ground ring indicator, intelligent structural snapping + grid-free toggle,
+ *   collision overlap validation, Move existing piece mode, Rotate, Remove, Save & Load.
  */
 export class BuildingSystem {
   public readonly group = new THREE.Group();
   public readonly placed: PlacedBuilding[] = [];
 
   public isBuildMode = false;
-  public isDemolishMode = false;
   public snapEnabled = true;
-  public selectedType: BuildingPieceType = 'stone_foundation';
+  public selectedType: BuildingPieceType = 'wood_foundation';
   public rotationY = 0;
+  public movingPieceData: BuildingPieceData | null = null;
 
   private ghostGroup: THREE.Group | null = null;
+  private indicatorRing: THREE.Mesh;
   private ghostValid = false;
   private ghostPosition = new THREE.Vector3();
   private ghostMatValid: THREE.MeshStandardMaterial;
   private ghostMatInvalid: THREE.MeshStandardMaterial;
 
-  constructor(private readonly terrain: WorldTerrain) {
+  constructor(
+    private readonly terrain: WorldTerrain,
+    private readonly assets: AssetLibrary,
+  ) {
     this.group.name = 'ModularBuildingSystem';
     this.ghostMatValid = new THREE.MeshStandardMaterial({
       color: '#46f0a5',
       emissive: '#1ea36d',
       emissiveIntensity: 0.55,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.58,
       depthWrite: false,
     });
     this.ghostMatInvalid = new THREE.MeshStandardMaterial({
@@ -55,19 +73,39 @@ export class BuildingSystem {
       emissive: '#a82222',
       emissiveIntensity: 0.55,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.58,
       depthWrite: false,
     });
+
+    const ringGeo = new THREE.RingGeometry(1.65, 1.95, 32);
+    ringGeo.rotateX(-Math.PI / 2);
+    this.indicatorRing = new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshBasicMaterial({ color: '#46f0a5', transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    this.indicatorRing.visible = false;
+    this.group.add(this.indicatorRing);
   }
 
   public getCatalogEntry(type: BuildingPieceType): BuildingCatalogEntry {
     return BUILDING_CATALOG.find((c) => c.type === type) ?? BUILDING_CATALOG[0];
   }
 
+  public getColliders(): CircleCollider[] {
+    const list: CircleCollider[] = [];
+    for (const p of this.placed) {
+      const entry = this.getCatalogEntry(p.data.type);
+      if (entry.collisionRadius > 0) {
+        list.push({ x: p.data.position.x, z: p.data.position.z, radius: entry.collisionRadius });
+      }
+    }
+    return list;
+  }
+
   public setBuildMode(enabled: boolean): void {
     this.isBuildMode = enabled;
     if (!enabled) {
-      this.isDemolishMode = false;
+      this.cancelMoveIfActive();
       this.clearGhost();
     } else {
       this.rebuildGhost();
@@ -75,8 +113,8 @@ export class BuildingSystem {
   }
 
   public selectPiece(type: BuildingPieceType): void {
+    this.cancelMoveIfActive();
     this.selectedType = type;
-    this.isDemolishMode = false;
     if (this.isBuildMode) this.rebuildGhost();
   }
 
@@ -89,19 +127,43 @@ export class BuildingSystem {
     return this.snapEnabled;
   }
 
+  /** Picks up the nearest placed structure so the player can reposition and rotate it cleanly */
+  public startMoveNearest(playerPos: THREE.Vector3, maxDist = 6.5): BuildingPieceData | null {
+    if (this.movingPieceData) {
+      this.cancelMoveIfActive();
+      return null;
+    }
+    const removed = this.removeNearestPiece(playerPos, maxDist);
+    if (!removed) return null;
+    this.movingPieceData = removed;
+    this.selectedType = removed.type;
+    this.rotationY = removed.rotationY;
+    this.isBuildMode = true;
+    this.rebuildGhost();
+    return removed;
+  }
+
+  public cancelMoveIfActive(): void {
+    if (!this.movingPieceData) return;
+    this.addPieceFromData(this.movingPieceData);
+    this.movingPieceData = null;
+  }
+
   private clearGhost(): void {
     if (this.ghostGroup) {
       this.group.remove(this.ghostGroup);
       this.ghostGroup = null;
     }
+    this.indicatorRing.visible = false;
   }
 
   private rebuildGhost(): void {
     this.clearGhost();
-    if (!this.isBuildMode || this.isDemolishMode) return;
+    if (!this.isBuildMode) return;
     const built = this.createPieceMesh(this.selectedType, true);
     this.ghostGroup = built.mesh;
     this.group.add(this.ghostGroup);
+    this.indicatorRing.visible = true;
   }
 
   private createPieceMesh(
@@ -117,29 +179,62 @@ export class BuildingSystem {
     const g = new THREE.Group();
     const textures = getProceduralTextures();
 
-    const woodMat = new THREE.MeshStandardMaterial({ map: textures.woodPlank, roughness: 0.82 });
-    const darkBeamMat = new THREE.MeshStandardMaterial({ map: textures.bark, color: '#533926', roughness: 0.9 });
-    const stoneMat = new THREE.MeshStandardMaterial({ map: textures.stoneMasonry, roughness: 0.9 });
+    const woodMat = new THREE.MeshStandardMaterial({ map: textures.woodPlank, roughness: 0.8 });
+    const darkBeamMat = new THREE.MeshStandardMaterial({ map: textures.bark, color: '#533926', roughness: 0.88 });
+    const stoneMat = new THREE.MeshStandardMaterial({ map: textures.stoneMasonry, roughness: 0.88 });
     const plasterMat = new THREE.MeshStandardMaterial({ map: textures.plaster, roughness: 0.86 });
-    const roofMat = new THREE.MeshStandardMaterial({ map: textures.roofShingle, roughness: 0.85 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: '#3b4047', roughness: 0.42, metalness: 0.78 });
+    const cedarRoofMat = new THREE.MeshStandardMaterial({ map: textures.roofShingle, roughness: 0.84 });
+    const slateRoofMat = new THREE.MeshStandardMaterial({ map: textures.roofShingle, color: '#5a6b7d', roughness: 0.82 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#3b4047', roughness: 0.4, metalness: 0.8 });
 
     let doorPivot: THREE.Group | undefined;
     let flameMeshes: THREE.Object3D[] | undefined;
     let nightLight: THREE.PointLight | undefined;
     let windowGlowMat: THREE.MeshStandardMaterial | undefined;
 
-    if (type === 'stone_foundation') {
-      // Tapered stonework plinth with oak deck border (levels uneven slopes naturally)
+    // 1. Real 3D GLB Interior Furniture & Props
+    const glbKey = GLB_PIECE_ASSETS[type];
+    if (glbKey) {
+      const inst = this.assets.instantiate(glbKey);
+      g.add(inst.root);
+      if (type === 'fireplace' && !isGhost) {
+        flameMeshes = [];
+        const f1 = new THREE.Mesh(
+          new THREE.ConeGeometry(0.24, 0.65, 7),
+          new THREE.MeshStandardMaterial({ color: '#ff8a1f', emissive: '#ff5500', emissiveIntensity: 1.9 }),
+        );
+        f1.position.set(0, 0.45, 0.15);
+        g.add(f1);
+        flameMeshes.push(f1);
+        nightLight = new THREE.PointLight('#ff9234', 2.8, 16, 1.5);
+        nightLight.position.set(0, 0.9, 0.45);
+        g.add(nightLight);
+      }
+    } else if (type === 'wood_foundation') {
+      // Timber-beam deck raised on carved corner posts & cross-braces
+      for (const [px, pz] of [[-1.75, -1.75], [1.75, -1.75], [-1.75, 1.75], [1.75, 1.75]]) {
+        const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1.7, 8), darkBeamMat);
+        pier.position.set(px, -0.35, pz);
+        pier.castShadow = !isGhost;
+        g.add(pier);
+      }
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(4.08, 0.28, 4.08), darkBeamMat);
+      frame.position.y = 0.42;
+      g.add(frame);
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.16, 4.0), woodMat);
+      deck.position.y = 0.6;
+      deck.receiveShadow = !isGhost;
+      g.add(deck);
+    } else if (type === 'stone_foundation') {
       const base = new THREE.Mesh(new THREE.BoxGeometry(4.0, 1.8, 4.0), stoneMat);
       base.position.y = -0.35;
       base.castShadow = !isGhost;
       base.receiveShadow = !isGhost;
       g.add(base);
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.12, 0.16, 4.12), woodMat);
-      deck.position.y = 0.6;
-      deck.receiveShadow = !isGhost;
-      g.add(deck);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(4.14, 0.18, 4.14), woodMat);
+      trim.position.y = 0.6;
+      trim.receiveShadow = !isGhost;
+      g.add(trim);
     } else if (type === 'wood_floor') {
       const floor = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.22, 4.0), woodMat);
       floor.position.y = 0.11;
@@ -147,28 +242,44 @@ export class BuildingSystem {
       floor.castShadow = !isGhost;
       g.add(floor);
       for (const s of [-1.92, 1.92]) {
-        const trim = new THREE.Mesh(new THREE.BoxGeometry(4.05, 0.25, 0.14), darkBeamMat);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(4.06, 0.26, 0.14), darkBeamMat);
         trim.position.set(0, 0.12, s);
         g.add(trim);
       }
+    } else if (type === 'half_wall') {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.72, 0.34), stoneMat);
+      base.position.y = 0.36;
+      base.castShadow = !isGhost;
+      g.add(base);
+      const upper = new THREE.Mesh(new THREE.BoxGeometry(3.88, 0.54, 0.28), woodMat);
+      upper.position.y = 0.99;
+      g.add(upper);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(4.12, 0.14, 0.42), darkBeamMat);
+      cap.position.y = 1.3;
+      g.add(cap);
+    } else if (type === 'stone_wall') {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(4.0, 3.05, 0.4), stoneMat);
+      body.position.y = 1.525;
+      body.castShadow = !isGhost;
+      body.receiveShadow = !isGhost;
+      g.add(body);
+      const crown = new THREE.Mesh(new THREE.BoxGeometry(4.12, 0.2, 0.46), darkBeamMat);
+      crown.position.y = 3.05;
+      g.add(crown);
     } else if (type === 'timber_wall' || type === 'window_wall' || type === 'door_wall') {
-      // Stone wainscot + half-timbered plaster fantasy architecture
       const wainscot = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.65, 0.34), stoneMat);
       wainscot.position.y = 0.325;
       wainscot.castShadow = !isGhost;
-      wainscot.receiveShadow = !isGhost;
       if (type !== 'door_wall') g.add(wainscot);
 
-      // Corner & top oak beams
       for (const sx of [-1.9, 1.9]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.1, 0.38), darkBeamMat);
         post.position.set(sx, 1.55, 0);
         post.castShadow = !isGhost;
         g.add(post);
       }
-      const topBeam = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.24, 0.4), darkBeamMat);
+      const topBeam = new THREE.Mesh(new THREE.BoxGeometry(4.1, 0.24, 0.42), darkBeamMat);
       topBeam.position.set(0, 3.05, 0);
-      topBeam.castShadow = !isGhost;
       g.add(topBeam);
 
       if (type === 'timber_wall') {
@@ -177,7 +288,6 @@ export class BuildingSystem {
         wallBody.castShadow = !isGhost;
         wallBody.receiveShadow = !isGhost;
         g.add(wallBody);
-        // Decorative diagonal half-timber braces
         for (const side of [-1, 1]) {
           const brace = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.8, 0.32), darkBeamMat);
           brace.position.set(side * 0.9, 1.82, 0);
@@ -185,7 +295,6 @@ export class BuildingSystem {
           g.add(brace);
         }
       } else if (type === 'window_wall') {
-        // Plaster segments around recessed mullioned fantasy window
         for (const side of [-1.25, 1.25]) {
           const seg = new THREE.Mesh(new THREE.BoxGeometry(1.15, 2.35, 0.26), plasterMat);
           seg.position.set(side, 1.82, 0);
@@ -199,7 +308,6 @@ export class BuildingSystem {
         top.position.set(0, 2.7, 0);
         g.add(top);
 
-        // Glowing warm glass pane + wooden sill & mullions
         windowGlowMat = new THREE.MeshStandardMaterial({
           color: '#b7dce8',
           emissive: '#ffaa44',
@@ -223,7 +331,6 @@ export class BuildingSystem {
         mullH.position.set(0, 1.84, 0);
         g.add(mullH);
       } else {
-        // Doorway wall with real hinged interactive door
         for (const side of [-1.28, 1.28]) {
           const baseSide = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.65, 0.34), stoneMat);
           baseSide.position.set(side, 0.325, 0);
@@ -251,21 +358,18 @@ export class BuildingSystem {
         doorPivot.add(handleBack);
         g.add(doorPivot);
       }
-    } else if (type === 'pitched_roof') {
-      // Sloped gable shingle roof with projecting eaves & ridge timber
-      const slopeLen = 3.15;
-      const slopeL = new THREE.Mesh(new THREE.BoxGeometry(4.45, 0.2, slopeLen), roofMat);
+    } else if (type === 'gable_roof' || type === 'slate_roof') {
+      const mat = type === 'slate_roof' ? slateRoofMat : cedarRoofMat;
+      const slopeL = new THREE.Mesh(new THREE.BoxGeometry(4.45, 0.2, 3.15), mat);
       slopeL.position.set(0, 1.05, -1.12);
       slopeL.rotation.x = -0.68;
       slopeL.castShadow = !isGhost;
-      slopeL.receiveShadow = !isGhost;
       g.add(slopeL);
 
-      const slopeR = new THREE.Mesh(new THREE.BoxGeometry(4.45, 0.2, slopeLen), roofMat);
+      const slopeR = new THREE.Mesh(new THREE.BoxGeometry(4.45, 0.2, 3.15), mat);
       slopeR.position.set(0, 1.05, 1.12);
       slopeR.rotation.x = 0.68;
       slopeR.castShadow = !isGhost;
-      slopeR.receiveShadow = !isGhost;
       g.add(slopeR);
 
       const ridge = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 4.55, 8), darkBeamMat);
@@ -273,7 +377,6 @@ export class BuildingSystem {
       ridge.position.set(0, 2.04, 0);
       g.add(ridge);
 
-      // Triangular gable end infill
       const gableShape = new THREE.Shape();
       gableShape.moveTo(-2.05, 0);
       gableShape.lineTo(2.05, 0);
@@ -286,12 +389,40 @@ export class BuildingSystem {
         gable.position.set(sx, 0.05, 0);
         g.add(gable);
       }
+    } else if (type === 'column') {
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.4, 0.56), stoneMat);
+      plinth.position.y = 0.2;
+      g.add(plinth);
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 2.6, 10), darkBeamMat);
+      shaft.position.y = 1.6;
+      shaft.castShadow = !isGhost;
+      g.add(shaft);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.24, 0.54), darkBeamMat);
+      cap.position.y = 2.98;
+      g.add(cap);
+    } else if (type === 'balcony') {
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.22, 2.1), woodMat);
+      deck.position.y = 0.11;
+      deck.castShadow = !isGhost;
+      g.add(deck);
+      for (const px of [-1.85, -0.6, 0.6, 1.85]) {
+        const baluster = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 1.05, 7), darkBeamMat);
+        baluster.position.set(px, 0.62, 0.95);
+        g.add(baluster);
+      }
+      const railFront = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.1, 0.12), darkBeamMat);
+      railFront.position.set(0, 1.12, 0.95);
+      g.add(railFront);
+      for (const sx of [-1.92, 1.92]) {
+        const railSide = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 2.1), darkBeamMat);
+        railSide.position.set(sx, 1.12, 0);
+        g.add(railSide);
+      }
     } else if (type === 'wood_stairs') {
       for (let i = 0; i < 5; i++) {
         const step = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.22, 0.56), woodMat);
         step.position.set(0, 0.11 + i * 0.24, -1.1 + i * 0.52);
         step.castShadow = !isGhost;
-        step.receiveShadow = !isGhost;
         g.add(step);
       }
       for (const side of [-1.02, 1.02]) {
@@ -300,100 +431,8 @@ export class BuildingSystem {
         rail.rotation.x = -0.43;
         g.add(rail);
       }
-    } else if (type === 'fence') {
-      for (const px of [-1.6, 0, 1.6]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.11, 1.15, 7), darkBeamMat);
-        post.position.set(px, 0.57, 0);
-        post.castShadow = !isGhost;
-        g.add(post);
-      }
-      for (const ry of [0.42, 0.84]) {
-        const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 3.55, 7), woodMat);
-        rail.rotation.z = Math.PI / 2;
-        rail.position.set(0, ry, 0);
-        g.add(rail);
-      }
-    } else if (type === 'bed') {
-      const quiltMat = new THREE.MeshStandardMaterial({ color: '#9c3430', roughness: 0.85 });
-      const pillowMat = new THREE.MeshStandardMaterial({ color: '#f3ece0', roughness: 0.8 });
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.34, 2.15), darkBeamMat);
-      frame.position.y = 0.32;
-      frame.castShadow = !isGhost;
-      g.add(frame);
-      const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.95, 0.14), darkBeamMat);
-      headboard.position.set(0, 0.62, -1.04);
-      g.add(headboard);
-      const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.24, 1.95), pillowMat);
-      mattress.position.y = 0.56;
-      g.add(mattress);
-      const quilt = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.26, 1.38), quiltMat);
-      quilt.position.set(0, 0.58, 0.28);
-      g.add(quilt);
-      const pillow = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.65, 6, 8), pillowMat);
-      pillow.rotation.z = Math.PI / 2;
-      pillow.position.set(0, 0.74, -0.68);
-      g.add(pillow);
-    } else if (type === 'campfire') {
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), stoneMat);
-        rock.position.set(Math.cos(a) * 0.62, 0.14, Math.sin(a) * 0.62);
-        rock.scale.set(1.1, 0.72, 1.0);
-        g.add(rock);
-      }
-      for (let i = 0; i < 3; i++) {
-        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.95, 7), darkBeamMat);
-        log.rotation.set(0.45, (i * Math.PI) / 3, 1.15);
-        log.position.y = 0.2;
-        g.add(log);
-      }
-      flameMeshes = [];
-      const f1 = new THREE.Mesh(
-        new THREE.ConeGeometry(0.28, 0.82, 7),
-        new THREE.MeshStandardMaterial({ color: '#ff8a1f', emissive: '#ff5500', emissiveIntensity: 1.8, transparent: true, opacity: 0.9 }),
-      );
-      f1.position.y = 0.5;
-      g.add(f1);
-      flameMeshes.push(f1);
-
-      const f2 = new THREE.Mesh(
-        new THREE.ConeGeometry(0.17, 0.58, 6),
-        new THREE.MeshStandardMaterial({ color: '#ffe066', emissive: '#ffaa11', emissiveIntensity: 2.2 }),
-      );
-      f2.position.set(0.05, 0.42, -0.04);
-      g.add(f2);
-      flameMeshes.push(f2);
-
-      if (!isGhost) {
-        nightLight = new THREE.PointLight('#ff8f32', 2.6, 18, 1.5);
-        nightLight.position.y = 0.95;
-        g.add(nightLight);
-      }
-    } else if (type === 'table_chair') {
-      // Rustic oak dining table + sculpted chair
-      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.72, 0.1, 14), woodMat);
-      top.position.y = 0.85;
-      top.castShadow = !isGhost;
-      g.add(top);
-      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.24, 0.82, 8), darkBeamMat);
-      ped.position.y = 0.42;
-      g.add(ped);
-      // Chair
-      const chair = new THREE.Group();
-      chair.position.set(0, 0, 1.05);
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.08, 0.52), woodMat);
-      seat.position.y = 0.48;
-      chair.add(seat);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.58, 0.07), darkBeamMat);
-      back.position.set(0, 0.78, 0.23);
-      chair.add(back);
-      for (const [cx, cz] of [[-0.22, -0.2], [0.22, -0.2], [-0.22, 0.2], [0.22, 0.2]]) {
-        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.48, 6), darkBeamMat);
-        leg.position.set(cx, 0.24, cz);
-        chair.add(leg);
-      }
-      g.add(chair);
-    } else if (type === 'lantern_post') {
+    } else {
+      // Lantern post
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 3.1, 8), ironMat);
       pole.position.y = 1.55;
       pole.castShadow = !isGhost;
@@ -412,19 +451,6 @@ export class BuildingSystem {
         nightLight.position.set(0.58, 2.7, 0);
         g.add(nightLight);
       }
-    } else {
-      // Storage Chest
-      const chestBase = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.54, 0.72), woodMat);
-      chestBase.position.y = 0.27;
-      chestBase.castShadow = !isGhost;
-      g.add(chestBase);
-      const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 1.18, 10, 1, false, 0, Math.PI), darkBeamMat);
-      lid.rotation.z = Math.PI / 2;
-      lid.position.y = 0.54;
-      g.add(lid);
-      const clasp = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.2, 0.08), ironMat);
-      clasp.position.set(0, 0.5, 0.37);
-      g.add(clasp);
     }
 
     if (isGhost) {
@@ -441,6 +467,7 @@ export class BuildingSystem {
   }
 
   public canAfford(type: BuildingPieceType, inventory: InventoryMap): boolean {
+    if (this.movingPieceData) return true; // Moving an existing owned piece is free!
     const entry = this.getCatalogEntry(type);
     for (const [res, amt] of Object.entries(entry.cost)) {
       if ((inventory[res as keyof InventoryMap] ?? 0) < (amt ?? 0)) return false;
@@ -448,35 +475,55 @@ export class BuildingSystem {
     return true;
   }
 
-  /** Computes snapped or free placement position directly in front of player */
+  /** Checks collision overlap with existing identical/blocking structures & cottages */
+  private hasPlacementOverlap(tx: number, ty: number, tz: number): boolean {
+    // Prevent placing inside Hero Cottage
+    if (Math.hypot(tx - this.terrain.cottageCenter.x, tz - this.terrain.cottageCenter.y) < 5.5) return true;
+    for (const p of this.placed) {
+      const sameType = p.data.type === this.selectedType;
+      const dx = p.data.position.x - tx;
+      const dy = p.data.position.y - ty;
+      const dz = p.data.position.z - tz;
+      if (sameType && Math.hypot(dx, dz) < 0.8 && Math.abs(dy) < 0.8) return true;
+    }
+    return false;
+  }
+
   public updateGhost(playerPos: THREE.Vector3, playerYaw: number, inventory: InventoryMap): void {
-    if (!this.isBuildMode || this.isDemolishMode || !this.ghostGroup) return;
+    if (!this.isBuildMode || !this.ghostGroup) return;
 
     const dist = 5.0;
     let tx = playerPos.x + Math.sin(playerYaw) * dist;
     let tz = playerPos.z + Math.cos(playerYaw) * dist;
-    let ty = this.terrain.getHeight(tx, tz);
+    let ty = this.terrain.getWalkableHeight(tx, tz);
 
     if (this.snapEnabled) {
-      // Snap to clean 2m architectural grid or elevate walls/roofs atop nearby foundations/walls
       tx = Math.round(tx / 2) * 2;
       tz = Math.round(tz / 2) * 2;
-      ty = this.terrain.getHeight(tx, tz);
+      ty = this.terrain.getWalkableHeight(tx, tz);
 
-      // Snap onto existing foundations / floors / walls for effortless cozy cottage building
+      // Intelligent structural snapping onto foundations, floors, and wall crowns
       for (const p of this.placed) {
         const horiz = Math.hypot(p.data.position.x - tx, p.data.position.z - tz);
+        const isFoundation =
+          p.data.type === 'stone_foundation' || p.data.type === 'wood_foundation' || p.data.type === 'wood_floor';
         if (
-          (p.data.type === 'stone_foundation' || p.data.type === 'wood_floor') &&
+          isFoundation &&
           horiz < 2.6 &&
-          this.selectedType !== 'stone_foundation'
+          this.selectedType !== 'stone_foundation' &&
+          this.selectedType !== 'wood_foundation'
         ) {
-          const topY = p.data.position.y + (p.data.type === 'stone_foundation' ? 0.68 : 0.22);
+          const topY = p.data.position.y + (p.data.type === 'wood_floor' ? 0.22 : 0.68);
           ty = Math.max(ty, topY);
         }
+        const isWall =
+          p.data.type === 'timber_wall' ||
+          p.data.type === 'stone_wall' ||
+          p.data.type === 'window_wall' ||
+          p.data.type === 'door_wall';
         if (
-          this.selectedType === 'pitched_roof' &&
-          (p.data.type === 'timber_wall' || p.data.type === 'window_wall' || p.data.type === 'door_wall') &&
+          (this.selectedType === 'gable_roof' || this.selectedType === 'slate_roof' || this.selectedType === 'balcony') &&
+          isWall &&
           horiz < 2.8
         ) {
           ty = Math.max(ty, p.data.position.y + 3.05);
@@ -488,11 +535,14 @@ export class BuildingSystem {
     this.ghostGroup.position.copy(this.ghostPosition);
     this.ghostGroup.rotation.y = this.rotationY;
 
+    this.indicatorRing.position.set(tx, ty + 0.08, tz);
     const affordable = this.canAfford(this.selectedType, inventory);
-    const aboveWater = ty >= WATER_LEVEL - 0.25;
-    this.ghostValid = affordable && aboveWater;
+    const aboveWater = ty >= WATER_LEVEL - 0.15;
+    const overlap = this.hasPlacementOverlap(tx, ty, tz);
+    this.ghostValid = affordable && aboveWater && !overlap;
 
     const mat = this.ghostValid ? this.ghostMatValid : this.ghostMatInvalid;
+    (this.indicatorRing.material as THREE.MeshBasicMaterial).color.set(this.ghostValid ? '#46f0a5' : '#f25555');
     this.ghostGroup.traverse((obj) => {
       if (obj instanceof THREE.Mesh) obj.material = mat;
     });
@@ -501,23 +551,26 @@ export class BuildingSystem {
   public tryPlaceCurrent(
     ownerId: string,
     inventory: InventoryMap,
-  ): { ok: boolean; piece?: BuildingPieceData; reason?: string } {
-    if (!this.isBuildMode || this.isDemolishMode) return { ok: false, reason: 'Modo de construção inativo.' };
+  ): { ok: boolean; piece?: BuildingPieceData; moved?: boolean; reason?: string } {
+    if (!this.isBuildMode) return { ok: false, reason: 'Modo de construção inativo.' };
     if (!this.canAfford(this.selectedType, inventory)) {
       return { ok: false, reason: 'Recursos insuficientes para esta peça.' };
     }
     if (!this.ghostValid) {
-      return { ok: false, reason: 'Posição inválida (não é possível construir em água profunda).' };
+      return { ok: false, reason: 'Posição bloqueada ou sobre água profunda.' };
     }
 
-    const entry = this.getCatalogEntry(this.selectedType);
-    for (const [res, amt] of Object.entries(entry.cost)) {
-      const k = res as keyof InventoryMap;
-      inventory[k] = Math.max(0, (inventory[k] ?? 0) - (amt ?? 0));
+    const wasMoving = Boolean(this.movingPieceData);
+    if (!wasMoving) {
+      const entry = this.getCatalogEntry(this.selectedType);
+      for (const [res, amt] of Object.entries(entry.cost)) {
+        const k = res as keyof InventoryMap;
+        inventory[k] = Math.max(0, (inventory[k] ?? 0) - (amt ?? 0));
+      }
     }
 
     const piece: BuildingPieceData = {
-      id: `bld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      id: this.movingPieceData?.id ?? `bld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       type: this.selectedType,
       position: {
         x: Number(this.ghostPosition.x.toFixed(2)),
@@ -525,12 +578,13 @@ export class BuildingSystem {
         z: Number(this.ghostPosition.z.toFixed(2)),
       },
       rotationY: Number(this.rotationY.toFixed(3)),
-      ownerId,
-      doorOpen: false,
+      ownerId: this.movingPieceData?.ownerId ?? ownerId,
+      doorOpen: this.movingPieceData?.doorOpen ?? false,
     };
 
+    this.movingPieceData = null;
     this.addPieceFromData(piece);
-    return { ok: true, piece };
+    return { ok: true, piece, moved: wasMoving };
   }
 
   public addPieceFromData(data: BuildingPieceData): void {
@@ -551,7 +605,7 @@ export class BuildingSystem {
     });
   }
 
-  public removeNearestPiece(playerPos: THREE.Vector3, maxDist = 6.2): BuildingPieceData | null {
+  public removeNearestPiece(playerPos: THREE.Vector3, maxDist = 6.5): BuildingPieceData | null {
     let bestIdx = -1;
     let bestDist = maxDist;
     for (let i = 0; i < this.placed.length; i++) {
@@ -607,50 +661,38 @@ export class BuildingSystem {
     for (const data of pieces) this.addPieceFromData(data);
   }
 
-  /** Places a welcoming starter hearth & lantern near the lakeside meadow if world is fresh */
-  public seedStarterCamp(): void {
+  /** Seeds a welcoming lantern post & starter garden bench at the player's build meadow */
+  public seedStarterPlot(): void {
     if (this.placed.length > 0) return;
-    const cx = 21;
-    const cz = 25;
-    this.addPieceFromData({
-      id: 'starter_campfire',
-      type: 'campfire',
-      position: { x: cx, y: this.terrain.getHeight(cx, cz), z: cz },
-      rotationY: 0,
-      ownerId: 'world',
-    });
     const lx = 18.5;
-    const lz = 23.2;
+    const lz = 9.5;
     this.addPieceFromData({
-      id: 'starter_lantern',
+      id: 'starter_lantern_meadow',
       type: 'lantern_post',
       position: { x: lx, y: this.terrain.getHeight(lx, lz), z: lz },
-      rotationY: 0.7,
+      rotationY: -0.6,
       ownerId: 'world',
     });
   }
 
   public update(dt: number, elapsed: number, nightFactor: number): void {
     for (const b of this.placed) {
-      // Smooth hinged door rotation
       if (b.doorPivot) {
         const target = b.data.doorOpen ? Math.PI * 0.58 : 0;
         b.doorAngle += (target - b.doorAngle) * Math.min(1, dt * 7);
         b.doorPivot.rotation.y = b.doorAngle;
       }
-      // Flickering campfire flames & warm hearth light
       if (b.flameMeshes) {
         b.flameMeshes.forEach((f, idx) => {
           const flick = 0.85 + Math.sin(elapsed * 12 + idx * 3.1) * 0.18;
           f.scale.set(0.95 + Math.cos(elapsed * 9) * 0.08, flick, 0.95);
         });
         if (b.nightLight) {
-          b.nightLight.intensity = 2.1 + nightFactor * 2.2 + Math.sin(elapsed * 14) * 0.35;
+          b.nightLight.intensity = 2.3 + nightFactor * 2.2 + Math.sin(elapsed * 14) * 0.35;
         }
       } else if (b.nightLight) {
         b.nightLight.intensity = nightFactor * 3.2;
       }
-      // Warm cottage window glow at dusk & night
       if (b.windowGlowMat) {
         b.windowGlowMat.emissiveIntensity = 0.08 + nightFactor * 1.15;
       }

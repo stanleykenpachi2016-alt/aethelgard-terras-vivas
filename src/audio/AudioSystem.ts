@@ -90,7 +90,7 @@ export class AudioSystem {
     if (!this.initialized || !this.ctx || !this.enabled) return;
     const now = this.ctx.currentTime;
     const targetRain = weather === 'storm' ? 0.24 : weather === 'rain' ? 0.14 : 0;
-    const targetWind = weather === 'storm' ? 0.22 : weather === 'snow' ? 0.16 : 0.07;
+    const targetWind = weather === 'storm' ? 0.22 : weather === 'cloudy' ? 0.12 : 0.07;
     this.rainGain?.gain.setTargetAtTime(targetRain, now, 0.5);
     this.windGain?.gain.setTargetAtTime(targetWind, now, 0.5);
 

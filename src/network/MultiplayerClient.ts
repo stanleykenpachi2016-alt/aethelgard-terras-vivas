@@ -9,6 +9,7 @@ import {
   ServerMessage,
   Vec3,
 } from '@shared/protocol';
+import { AssetLibrary } from '../core/AssetLibrary';
 import { CharacterMesh } from '../player/CharacterMesh';
 
 interface RemoteAvatar {
@@ -31,13 +32,6 @@ export interface MultiplayerHooks {
   onRejected: (reason: string) => void;
 }
 
-/**
- * Authoritative Multiplayer WebSocket Client Foundation:
- * - Runs seamlessly offline in single-player by default.
- * - Connects on demand to the Node/WS authoritative world server (`server/index.ts`),
- *   synchronizing player transforms at 20Hz, spawning animated 3D remote player avatars
- *   with nameplates, and relaying authoritative building/resource events.
- */
 export class MultiplayerClient {
   public readonly group = new THREE.Group();
   public playerId = `local_${Math.random().toString(36).slice(2, 8)}`;
@@ -48,7 +42,10 @@ export class MultiplayerClient {
   private readonly peers = new Map<string, RemoteAvatar>();
   private sendAccum = 0;
 
-  constructor(private readonly hooks: MultiplayerHooks) {
+  constructor(
+    private readonly assets: AssetLibrary,
+    private readonly hooks: MultiplayerHooks,
+  ) {
     this.group.name = 'MultiplayerPeers';
   }
 
@@ -238,7 +235,7 @@ export class MultiplayerClient {
       return;
     }
 
-    const mesh = new CharacterMesh(state.appearance);
+    const mesh = new CharacterMesh(this.assets, state.appearance);
     mesh.root.position.set(state.position.x, state.position.y, state.position.z);
     mesh.root.rotation.y = state.yaw;
     const labelSprite = this.createNameplate(state.appearance.name);
@@ -268,7 +265,7 @@ export class MultiplayerClient {
     this.peers.clear();
   }
 
-  public update(dt: number, nightFactor: number): void {
+  public update(dt: number): void {
     const t = Math.min(1, dt * 12);
     for (const peer of this.peers.values()) {
       peer.mesh.root.position.lerp(peer.targetPos, t);
@@ -276,7 +273,7 @@ export class MultiplayerClient {
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       peer.mesh.root.rotation.y += diff * t;
-      peer.mesh.updateAnimation(dt, peer.state.anim, nightFactor);
+      peer.mesh.updateAnimation(dt, peer.state.anim, 1);
     }
   }
 }

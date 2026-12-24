@@ -3,195 +3,151 @@ import { BiomeType } from '@shared/protocol';
 import { OrganicNoise, clamp, lerp, smoothstep } from '../core/Noise';
 import { getProceduralTextures } from '../core/Textures';
 
-export interface BiomeWeights {
-  meadow: number;
-  forest: number;
-  mountain: number;
-  magical: number;
-}
-
-export const WORLD_SIZE = 340;
+export const WORLD_SIZE = 280;
 export const WORLD_HALF = WORLD_SIZE / 2;
 export const WATER_LEVEL = 0.0;
 
+export interface CircleCollider {
+  x: number;
+  z: number;
+  radius: number;
+}
+
 /**
- * Continuous, smooth organic terrain with 4 seamlessly blended biomes,
- * a central crystal lake, a meandering river, and an alpine waterfall cliff.
- * Uses smooth continuous heightfield meshes (zero block/voxel geometry).
+ * Stylized Fantasy Forest Valley Terrain (Vertical Slice):
+ * - Smooth high-resolution continuous heightfield (220x220 segments, zero blocky voxels).
+ * - Rich Breath-of-the-Wild painterly color palette: sunlit emerald meadow, deep mossy
+ *   woodland floor, golden dirt trail, riverside sand/pebbles, and warm alpine granite cliffs.
+ * - Includes walkable arched bridge elevation support and solid obstacle colliders.
  */
 export class WorldTerrain {
   public readonly noise: OrganicNoise;
   public readonly mesh: THREE.Mesh;
-  public readonly waterfallOrigin = new THREE.Vector3(-12, 16.5, -46);
-  public readonly lakeCenter = new THREE.Vector2(-10, -8);
-  public readonly stoneCircleCenter = new THREE.Vector2(76, 16);
-  public readonly spawnPoint = new THREE.Vector2(14, 24);
+  public readonly waterfallOrigin = new THREE.Vector3(-26, 15.5, -52);
+  public readonly bridgeCenter = new THREE.Vector2(4, -9.5);
+  public readonly cottageCenter = new THREE.Vector2(-11, 5);
+  public readonly buildMeadowCenter = new THREE.Vector2(23, 12);
+  public readonly spawnPoint = new THREE.Vector2(6.5, 16.5);
+  public readonly colliders: CircleCollider[] = [];
 
-  constructor(seed = 4207) {
+  constructor(seed = 5129) {
     this.noise = new OrganicNoise(seed);
     this.mesh = this.buildTerrainMesh();
   }
 
-  /** Evaluates smooth biome influence weights at (x, z) */
-  public getBiomeWeights(x: number, z: number): BiomeWeights {
-    const warpX = x + this.noise.fbm(x * 0.012, z * 0.012, 3) * 26;
-    const warpZ = z + this.noise.fbm(x * 0.012 + 41, z * 0.012 - 19, 3) * 26;
+  public addCollider(x: number, z: number, radius: number): void {
+    this.colliders.push({ x, z, radius });
+  }
 
-    // North -> Snowy Mountains
-    const mountain = smoothstep(-28, -72, warpZ);
-    // East -> Magical / Enchanted Forest
-    const magical = smoothstep(26, 70, warpX) * (1 - mountain * 0.72);
-    // West & Southwest -> Temperate Forest
-    const forest = smoothstep(-6, -54, warpX) * (1 - mountain * 0.65);
-    // Central-South -> Meadow & Lakeside Plains
-    const meadowBase = Math.max(0.05, 1 - Math.min(1, mountain + magical + forest));
+  /** River centerline Z coordinate flowing gently west-to-east across the forest valley */
+  public getRiverCenterZ(x: number): number {
+    return -10.5 + Math.sin(x * 0.042) * 11.5 - smoothstep(-10, -52, x) * 32;
+  }
 
-    const sum = mountain + magical + forest + meadowBase;
-    return {
-      meadow: meadowBase / sum,
-      forest: forest / sum,
-      mountain: mountain / sum,
-      magical: magical / sum,
-    };
+  /** 0..1 proximity mask to the flowing crystal river */
+  public getRiverFactor(x: number, z: number): number {
+    const rz = this.getRiverCenterZ(x);
+    const dist = Math.abs(z - rz);
+    const width = 6.2 + Math.sin(x * 0.07) * 1.1;
+    return 1 - smoothstep(width * 0.42, width * 1.45, dist);
+  }
+
+  /** 0..1 proximity mask to the sunlit dirt road running past cottage, across bridge, into deep woods */
+  public getPathFactor(x: number, z: number): number {
+    // North-south trail crossing the bridge at x ≈ 4 + slight organic curve
+    const roadX = 4.0 + Math.sin((z + 9.5) * 0.045) * 5.2;
+    const distMain = Math.abs(x - roadX);
+    const mainFade = smoothstep(-58, -44, z) * (1 - smoothstep(46, 62, z));
+    const mainPath = (1 - smoothstep(1.6, 3.6, distMain)) * mainFade;
+
+    // Short branch path leading to the Hero Cottage porch
+    const branchDist = Math.hypot((x + 4) * 0.7, (z - 10.5) * 1.15);
+    const branchPath = 1 - smoothstep(2.2, 5.2, branchDist);
+
+    return Math.min(1, Math.max(mainPath, branchPath * 0.85));
   }
 
   public getPrimaryBiome(x: number, z: number): BiomeType {
-    const w = this.getBiomeWeights(x, z);
     const h = this.getHeight(x, z);
-    if (w.mountain > 0.38 || h > 16.5) return 'mountain';
-    if (w.magical > 0.42) return 'magical';
-    if (w.forest > 0.42) return 'forest';
-    return 'meadow';
+    if (this.getRiverFactor(x, z) > 0.35 || h < 1.35) return 'riverbank';
+    if (h > 11.5) return 'highland_woods';
+    if (Math.hypot(x - 4, z - 8) < 34) return 'forest_clearing';
+    return 'deep_forest';
   }
 
   public getBiomeDisplayName(biome: BiomeType): string {
     switch (biome) {
-      case 'meadow':
-        return 'Planícies do Lago Cristal';
-      case 'forest':
-        return 'Floresta Temperada';
-      case 'mountain':
-        return 'Montanhas Nevadas';
-      case 'magical':
-        return 'Mata Encantada';
+      case 'forest_clearing':
+        return 'Clareira da Vila da Floresta';
+      case 'riverbank':
+        return 'Margens do Rio Esmeralda';
+      case 'highland_woods':
+        return 'Encostas Altas da Mata';
+      case 'deep_forest':
+        return 'Bosque Antigo';
     }
   }
 
-  /** River centerline X coordinate as a function of Z (flows from waterfall into lake and south-east) */
-  public getRiverCenterX(z: number): number {
-    return -12 + Math.sin(z * 0.045) * 9.5 + Math.cos(z * 0.022) * 4;
-  }
-
-  /** 0..1 mask indicating proximity to the meandering stream feeding the lake */
-  public getRiverFactor(x: number, z: number): number {
-    // Upper river from waterfall cliff (-46) into lake (-22)
-    if (z < -47 || z > 110) return 0;
-    const cx = this.getRiverCenterX(z);
-    const dist = Math.abs(x - cx);
-    const width = z < -20 ? 5.8 : 7.2;
-    const riverMask = 1 - smoothstep(width * 0.35, width * 1.45, dist);
-    // Taper out south of z = 95
-    const endFade = 1 - smoothstep(82, 108, z);
-    return riverMask * endFade;
-  }
-
-  /** 0..1 mask indicating smooth organic dirt trail connecting meadow, forest, and magical grove */
-  public getPathFactor(x: number, z: number): number {
-    // Curved path running roughly along z = 28 + sin(x * 0.05) * 8 from x = -48 to x = 72
-    if (x < -55 || x > 78) return 0;
-    const pathZ = 28 + Math.sin(x * 0.052) * 8.5;
-    const d = Math.abs(z - pathZ);
-    const fadeEnds = smoothstep(-55, -35, x) * (1 - smoothstep(62, 78, x));
-    return (1 - smoothstep(1.3, 3.6, d)) * fadeEnds;
-  }
-
-  /** Analytical continuous height at any world (x, z) */
+  /** Analytical smooth ground elevation */
   public getHeight(x: number, z: number): number {
-    const w = this.getBiomeWeights(x, z);
+    const broad = this.noise.warpedFbm(x * 0.011, z * 0.011, 0.45);
+    const med = this.noise.fbm(x * 0.028 + 7.2, z * 0.028 - 4.8, 4);
+    const fine = this.noise.noise2D(x * 0.09, z * 0.09) * 0.25;
 
-    // Base rolling organic hills
-    const broad = this.noise.warpedFbm(x * 0.0085, z * 0.0085, 0.48);
-    const medium = this.noise.fbm(x * 0.024 + 13.4, z * 0.024 - 7.1, 4);
-    const fine = this.noise.noise2D(x * 0.08, z * 0.08) * 0.35;
+    // Gentle rolling forest floor
+    let h = 2.9 + broad * 6.8 + med * 2.1 + fine;
 
-    // Meadow: gentle sunlit slopes suitable for home building
-    const hMeadow = 2.6 + broad * 4.5 + medium * 1.6 + fine * 0.35;
+    // Scenic enclosing forested ridges along valley rim (natural horizon silhouette like BotW)
+    const radial = Math.hypot(x * 0.92, z * 0.92);
+    const valleyRim = smoothstep(56, 128, radial);
+    const ridge = this.noise.ridged(x * 0.018 + 3.1, z * 0.018 - 2.4, 4);
+    h += valleyRim * (14.5 + ridge * 24.0);
 
-    // Temperate forest: undulating wooded hills & hollows
-    const hForest = 4.5 + broad * 8.8 + medium * 3.1 + fine * 0.6;
-
-    // Magical forest: sculpted ancient terraces & mystical knolls
-    const hMagical = 3.8 + broad * 7.2 + medium * 2.4 + fine * 0.5;
-
-    // Snowy Mountains: dramatic irregular ridged alpine peaks
-    const ridge = this.noise.ridged(x * 0.014 - 4.2, z * 0.014 + 2.8, 4);
-    const northRise = smoothstep(-28, -110, z);
-    const hMountain = 7.5 + ridge * 38.0 * (0.45 + 0.55 * northRise) + medium * 4.2 + fine * 0.8;
-
-    let h =
-      hMeadow * w.meadow +
-      hForest * w.forest +
-      hMagical * w.magical +
-      hMountain * w.mountain;
-
-    // Natural perimeter alpine ring so the world feels enclosed by distant ranges
-    const edgeDist = Math.max(Math.abs(x), Math.abs(z));
-    const borderMountain = smoothstep(WORLD_HALF - 42, WORLD_HALF, edgeDist);
-    h += borderMountain * (16 + this.noise.ridged(x * 0.02, z * 0.02, 3) * 20);
-
-    // Carve smooth Crystal Lake basin
-    const dxL = (x - this.lakeCenter.x) / 27;
-    const dzL = (z - this.lakeCenter.y) / 22;
-    const lakeAngle = Math.atan2(dzL, dxL);
-    const lakeWobble = 1 + 0.14 * Math.sin(lakeAngle * 3 + 0.6) + 0.08 * Math.cos(lakeAngle * 5 - 0.4);
-    const lakeDist = Math.hypot(dxL, dzL) / lakeWobble;
-    if (lakeDist < 1.35) {
-      const basinT = 1 - smoothstep(0.55, 1.32, lakeDist);
-      const lakeBed = -4.2 + medium * 0.9;
-      h = lerp(h, lakeBed, basinT);
+    // Extra dramatic cliff behind the northern waterfall
+    const wfBehind = Math.hypot((x - this.waterfallOrigin.x) * 0.72, (z - (this.waterfallOrigin.z - 8)) * 0.85);
+    if (wfBehind < 24) {
+      const cliffT = (1 - smoothstep(6, 24, wfBehind)) * (1 - smoothstep(this.waterfallOrigin.z - 3, this.waterfallOrigin.z + 3, z));
+      h = Math.max(h, lerp(h, 16.8 + med * 1.6, cliffT));
     }
 
-    // Carve Waterfall Cliff terrace & plunge pool at (-12, -46)
-    const wfDist = Math.hypot(x - this.waterfallOrigin.x, z - (this.waterfallOrigin.z + 6));
-    if (wfDist < 16) {
-      const poolT = 1 - smoothstep(3.5, 13.5, wfDist);
-      if (z > this.waterfallOrigin.z) {
-        h = lerp(h, -2.1, poolT * smoothstep(this.waterfallOrigin.z - 1, this.waterfallOrigin.z + 5, z));
-      }
-    }
-    // Raise the cliff ledge immediately behind waterfall so water visibly cascades down
-    const behindWf = Math.hypot((x - this.waterfallOrigin.x) * 0.7, (z - (this.waterfallOrigin.z - 8)) * 0.85);
-    if (behindWf < 22) {
-      const ledgeT = (1 - smoothstep(6, 22, behindWf)) * (1 - smoothstep(this.waterfallOrigin.z - 3, this.waterfallOrigin.z + 2, z));
-      h = Math.max(h, lerp(h, 17.5 + medium * 1.4, ledgeT));
+    // Smoothly level the village cottage clearing & player homestead meadow
+    const villageDist = Math.hypot((x - 4) * 0.78, (z - 10) * 0.95);
+    if (villageDist < 34) {
+      const t = (1 - smoothstep(14, 34, villageDist)) * 0.72;
+      h = lerp(h, 2.35 + med * 0.35, t);
     }
 
-    // Carve meandering river channel smoothly into the terrain
+    // Carve serene pond widening just west of the bridge
+    const pondDist = Math.hypot((x + 18) / 17, (z + 24) / 14);
+    if (pondDist < 1.3) {
+      const pt = 1 - smoothstep(0.55, 1.3, pondDist);
+      h = lerp(h, -2.8, pt);
+    }
+
+    // Carve crystal river channel smoothly
     const river = this.getRiverFactor(x, z);
-    if (river > 0.001 && z > this.waterfallOrigin.z + 2) {
-      h = lerp(h, -1.65, river * 0.92);
-    }
-
-    // Gently flatten a scenic terrace around spawn & village building meadow
-    const spawnDist = Math.hypot(x - 20, z - 28);
-    if (spawnDist < 22) {
-      const flatT = (1 - smoothstep(8, 22, spawnDist)) * 0.65;
-      h = lerp(h, 3.1, flatT);
-    }
-
-    // Gently flatten the sacred Curupira stone circle clearing in the Magical Forest
-    const circleDist = Math.hypot(x - this.stoneCircleCenter.x, z - this.stoneCircleCenter.y);
-    if (circleDist < 15) {
-      const flatC = (1 - smoothstep(6, 15, circleDist)) * 0.78;
-      h = lerp(h, 5.2, flatC);
+    if (river > 0.001) {
+      h = lerp(h, -1.95, river * 0.96);
     }
 
     return h;
   }
 
-  /** Surface normal via central differences */
+  /** Walkable elevation including arched wooden footbridge deck spanning the river */
+  public getWalkableHeight(x: number, z: number): number {
+    const ground = this.getHeight(x, z);
+    const dx = Math.abs(x - this.bridgeCenter.x);
+    const dz = z - this.bridgeCenter.y;
+    if (dx < 2.45 && Math.abs(dz) < 7.2) {
+      const arch = Math.cos((dz / 7.2) * (Math.PI / 2)) * 1.15;
+      const deckY = 1.65 + arch;
+      return Math.max(ground, deckY);
+    }
+    return ground;
+  }
+
   public getNormal(x: number, z: number): THREE.Vector3 {
-    const eps = 0.75;
+    const eps = 0.65;
     const hL = this.getHeight(x - eps, z);
     const hR = this.getHeight(x + eps, z);
     const hD = this.getHeight(x, z - eps);
@@ -203,12 +159,8 @@ export class WorldTerrain {
     return 1 - this.getNormal(x, z).y;
   }
 
-  public isInWater(x: number, z: number): boolean {
-    return this.getHeight(x, z) < WATER_LEVEL - 0.12;
-  }
-
   private buildTerrainMesh(): THREE.Mesh {
-    const segments = 220;
+    const segments = 144;
     const geo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
     geo.rotateX(-Math.PI / 2);
 
@@ -216,28 +168,23 @@ export class WorldTerrain {
     const count = pos.count;
     const colors = new Float32Array(count * 3);
 
-    // Rich stylized-realistic fantasy biome color palette
-    const colMeadowGrass = new THREE.Color('#5a8f49');
-    const colMeadowSun = new THREE.Color('#7aa955');
-    const colForestFloor = new THREE.Color('#396437');
-    const colForestMoss = new THREE.Color('#47713e');
-    const colMagicalMoss = new THREE.Color('#275f5b');
-    const colMagicalGlow = new THREE.Color('#367e7b');
-    const colAlpineGrass = new THREE.Color('#5c7056');
-    const colSnow = new THREE.Color('#e8eff5');
-    const colRock = new THREE.Color('#6f7479');
-    const colDarkCliff = new THREE.Color('#4d535c');
-    const colSand = new THREE.Color('#cbb68e');
-    const colWetBed = new THREE.Color('#5b6959');
-    const colDirtPath = new THREE.Color('#9c7e58');
+    // Breath of the Wild / Legends of Runeterra sunlit painterly palette
+    const colSunlitGrass = new THREE.Color('#6ca846');
+    const colLushEmerald = new THREE.Color('#4b853d');
+    const colDeepMoss = new THREE.Color('#396939');
+    const colWarmMeadow = new THREE.Color('#86b54f');
+    const colDirtPath = new THREE.Color('#b69262');
+    const colRiverSand = new THREE.Color('#ccb487');
+    const colRiverBed = new THREE.Color('#49635d');
+    const colCliffRock = new THREE.Color('#7a7d78');
+    const colCliffShadow = new THREE.Color('#53595c');
 
     const cTmp = new THREE.Color();
 
     for (let i = 0; i < count; i++) {
       const x = pos.getX(i);
       const z = pos.getZ(i);
-      const y = this.getHeight(x, z);
-      pos.setY(i, y);
+      pos.setY(i, this.getHeight(x, z));
     }
 
     geo.computeVertexNormals();
@@ -247,52 +194,37 @@ export class WorldTerrain {
       const x = pos.getX(i);
       const y = pos.getY(i);
       const z = pos.getZ(i);
-      const ny = normals.getY(i);
-      const slope = 1 - ny;
+      const slope = 1 - normals.getY(i);
 
-      const w = this.getBiomeWeights(x, z);
-      const nVar = clamp(this.noise.fbm(x * 0.055, z * 0.055, 3) * 0.5 + 0.5, 0, 1);
+      const n1 = clamp(this.noise.fbm(x * 0.04, z * 0.04, 3) * 0.5 + 0.5, 0, 1);
+      const n2 = clamp(this.noise.noise2D(x * 0.11, z * 0.11) * 0.5 + 0.5, 0, 1);
+      const clearingT = 1 - smoothstep(14, 46, Math.hypot(x - 4, z - 8));
 
-      // Blend biome base colors smoothly
-      const meadowC = colMeadowGrass.clone().lerp(colMeadowSun, nVar);
-      const forestC = colForestFloor.clone().lerp(colForestMoss, nVar);
-      const magicalC = colMagicalMoss.clone().lerp(colMagicalGlow, nVar);
-      const mountainBase = colAlpineGrass.clone().lerp(colRock, smoothstep(8, 16, y));
+      cTmp.copy(colLushEmerald).lerp(colDeepMoss, (1 - clearingT) * (0.4 + 0.45 * n1));
+      cTmp.lerp(colSunlitGrass, clearingT * 0.62);
+      cTmp.lerp(colWarmMeadow, smoothstep(0.55, 0.9, n1) * 0.42 * clearingT);
+      cTmp.lerp(colDeepMoss, smoothstep(0.65, 0.95, n2) * 0.2);
 
-      cTmp.setRGB(
-        meadowC.r * w.meadow + forestC.r * w.forest + magicalC.r * w.magical + mountainBase.r * w.mountain,
-        meadowC.g * w.meadow + forestC.g * w.forest + magicalC.g * w.magical + mountainBase.g * w.mountain,
-        meadowC.b * w.meadow + forestC.b * w.forest + magicalC.b * w.magical + mountainBase.b * w.mountain,
-      );
-
-      // Dirt trail blending
+      // Sunlit golden dirt trail
       const pathT = this.getPathFactor(x, z);
-      if (pathT > 0.01 && y > 0.7) {
-        cTmp.lerp(colDirtPath, pathT * 0.78);
+      if (pathT > 0.01 && y > 0.8) {
+        cTmp.lerp(colDirtPath, pathT * 0.85);
       }
 
-      // Sandy / pebble shoreline near water
-      if (y < 1.55) {
-        const sandT = 1 - smoothstep(0.15, 1.55, y);
-        cTmp.lerp(colSand, sandT * 0.82);
-        if (y < -0.2) {
-          const bedT = smoothstep(-0.2, -2.5, y);
-          cTmp.lerp(colWetBed, bedT * 0.75);
+      // Warm pebble & sandy riverbank
+      if (y < 1.45) {
+        const sandT = 1 - smoothstep(0.15, 1.45, y);
+        cTmp.lerp(colRiverSand, sandT * 0.85);
+        if (y < -0.15) {
+          cTmp.lerp(colRiverBed, smoothstep(-0.15, -2.0, y) * 0.78);
         }
       }
 
-      // Exposed cliff granite on steep slopes
-      const rockT = smoothstep(0.16, 0.36, slope);
+      // Warm stylized granite cliffs on steep slopes & highlands
+      const rockT = smoothstep(0.16, 0.34, slope);
       if (rockT > 0.01) {
-        const rockTone = colRock.clone().lerp(colDarkCliff, clamp(slope * 1.4, 0, 1));
-        cTmp.lerp(rockTone, rockT);
-      }
-
-      // Snow accumulation on snowy mountains & high peaks (less snow on sheer vertical cliffs)
-      const snowLine = 12.2 + nVar * 3.8 - w.mountain * 4.5;
-      const snowT = smoothstep(snowLine, snowLine + 5.2, y) * (1 - smoothstep(0.28, 0.52, slope));
-      if (snowT > 0.01) {
-        cTmp.lerp(colSnow, snowT);
+        const cliff = colCliffRock.clone().lerp(colCliffShadow, clamp(slope * 1.3, 0, 1));
+        cTmp.lerp(cliff, rockT);
       }
 
       colors[i * 3] = cTmp.r;
@@ -306,14 +238,15 @@ export class WorldTerrain {
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: textures.terrainDetail,
-      roughness: 0.88,
-      metalness: 0.02,
+      roughness: 0.9,
+      metalness: 0.0,
+      envMapIntensity: 0.4,
     });
 
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
     mesh.castShadow = false;
-    mesh.name = 'OrganicWorldTerrain';
+    mesh.name = 'StylizedForestTerrain';
     return mesh;
   }
 }

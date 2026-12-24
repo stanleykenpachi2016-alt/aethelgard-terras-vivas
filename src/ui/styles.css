@@ -51,6 +51,62 @@ html, body, #app {
   z-index: 10;
 }
 
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  pointer-events: auto;
+  background: radial-gradient(circle at 50% 35%, #1d3549 0%, #0b1320 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 50;
+}
+
+.loading-card {
+  width: min(380px, 100%);
+  background: rgba(12, 20, 30, 0.85);
+  border: 1px solid rgba(236, 214, 168, 0.35);
+  border-radius: 16px;
+  padding: 24px 22px;
+  text-align: center;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.loading-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--gold);
+}
+
+.loading-sub {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.loading-bar-track {
+  margin-top: 16px;
+  height: 10px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.loading-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #35ba82, #e6be6c);
+  transition: width 0.15s ease;
+}
+
+.loading-pct {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--gold-soft);
+}
+
 .hud-panel {
   pointer-events: auto;
   background: var(--glass-bg);
@@ -452,17 +508,17 @@ html, body, #app {
   gap: 6px;
 }
 
-/* Native Mobile Touch Controls: Analog Joystick (Left) + Action Arc (Right) */
+/* Native Mobile Touch Controls: shown automatically on mobile/touch viewports */
 .touch-controls {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 12;
-  display: block;
+  display: none;
 }
 
 .touch-controls.hidden {
-  display: none;
+  display: none !important;
 }
 
 .joystick-zone {
@@ -595,12 +651,21 @@ html, body, #app {
 }
 
 .touch-btn-build.active {
-  background: rgba(230, 190, 108, 0.38);
-  border-color: var(--gold);
+  background: rgba(230, 190, 108, 0.85);
+  border-color: #fff3d1;
+}
+
+.touch-btn-build.active span.lbl {
+  color: #1a140c;
+  font-weight: 800;
 }
 
 /* Mobile & Tablet Responsive Layout (Portrait + Landscape Phones) */
 @media (max-width: 860px), (pointer: coarse) {
+  .touch-controls {
+    display: block;
+  }
+
   .hud-top-left {
     top: max(8px, env(safe-area-inset-top));
     left: max(8px, env(safe-area-inset-left));
@@ -679,6 +744,10 @@ html, body, #app {
 
   .toolbar-grid.mobile-open {
     display: flex;
+    max-height: calc(100dvh - 130px);
+    overflow-y: auto;
+    position: relative;
+    z-index: 30;
   }
 
   .kbd {

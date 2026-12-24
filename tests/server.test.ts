@@ -72,20 +72,20 @@ async function run(): Promise<void> {
   c1.send(
     JSON.stringify({
       type: 'harvest_node',
-      nodeId: 'node_crystal_99',
-      resource: 'crystal',
+      nodeId: 'node_iron_99',
+      resource: 'iron_ore',
       amount: 1,
     }),
   );
   const harvestOk = await harvestOkPromise;
-  assert.equal(harvestOk.nodeId, 'node_crystal_99');
+  assert.equal(harvestOk.nodeId, 'node_iron_99');
 
   const rejectPromise = waitForMessage(c2, 'action_rejected');
   c2.send(
     JSON.stringify({
       type: 'harvest_node',
-      nodeId: 'node_crystal_99',
-      resource: 'crystal',
+      nodeId: 'node_iron_99',
+      resource: 'iron_ore',
       amount: 1,
     }),
   );

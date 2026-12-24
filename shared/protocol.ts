@@ -1,12 +1,11 @@
-export type BiomeType = 'meadow' | 'forest' | 'mountain' | 'magical';
+export type BiomeType = 'forest_clearing' | 'deep_forest' | 'riverbank' | 'highland_woods';
 
-export type WeatherType = 'clear' | 'cloudy' | 'rain' | 'storm' | 'snow';
+export type WeatherType = 'clear' | 'cloudy' | 'rain' | 'storm';
 
 export type ResourceId =
   | 'wood'
   | 'stone'
   | 'iron_ore'
-  | 'crystal'
   | 'berries'
   | 'herbs'
   | 'mushrooms'
@@ -19,36 +18,36 @@ export type ResourceId =
 export type InventoryMap = Partial<Record<ResourceId, number>>;
 
 export type BuildingPieceType =
+  | 'wood_foundation'
   | 'stone_foundation'
   | 'wood_floor'
   | 'timber_wall'
+  | 'stone_wall'
+  | 'half_wall'
   | 'window_wall'
   | 'door_wall'
-  | 'pitched_roof'
+  | 'gable_roof'
+  | 'slate_roof'
+  | 'column'
   | 'wood_stairs'
+  | 'balcony'
   | 'fence'
   | 'bed'
-  | 'campfire'
-  | 'table_chair'
+  | 'bed_king'
+  | 'table'
+  | 'chair'
+  | 'fireplace'
+  | 'shelf'
   | 'lantern_post'
   | 'storage_chest';
 
-export type BodySilhouette = 'feminine' | 'masculine' | 'athletic';
-export type HairStyle = 'long' | 'short' | 'ponytail' | 'braids';
-export type HeldTool = 'none' | 'axe' | 'pickaxe' | 'sword' | 'lantern';
+export type HeroModelId = 'adventurer_female' | 'adventurer_male' | 'medieval_female' | 'knight';
 
 export interface PlayerAppearance {
   name: string;
-  body: BodySilhouette;
-  skinColor: string;
-  hairStyle: HairStyle;
-  hairColor: string;
-  eyeColor: string;
-  tunicColor: string;
-  pantsColor: string;
-  cloakEnabled: boolean;
-  cloakColor: string;
-  heldTool: HeldTool;
+  model: HeroModelId;
+  tunicTint: string;
+  accentTint: string;
 }
 
 export interface Vec3 {
@@ -57,7 +56,18 @@ export interface Vec3 {
   z: number;
 }
 
-export type PlayerAnimState = 'idle' | 'walk' | 'run' | 'jump' | 'gather' | 'sit' | 'sleep' | 'swim';
+export type PlayerAnimState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sprint'
+  | 'jump'
+  | 'fall'
+  | 'swim'
+  | 'climb'
+  | 'gather'
+  | 'roll'
+  | 'sit';
 
 export interface RemotePlayerState {
   id: string;
@@ -98,24 +108,24 @@ export interface ResourceCatalogEntry {
 export interface BuildingCatalogEntry {
   type: BuildingPieceType;
   name: string;
-  category: 'estrutura' | 'telhado' | 'mobilia' | 'exterior';
+  category: 'fundacao' | 'paredes' | 'telhados' | 'estrutura' | 'interior';
   cost: Partial<Record<ResourceId, number>>;
   footprint: { w: number; h: number; d: number };
+  collisionRadius: number;
   interactiveLabel?: string;
 }
 
 export const RESOURCE_CATALOG: Record<ResourceId, ResourceCatalogEntry> = {
-  wood: { id: 'wood', name: 'Madeira', icon: '🪵', buyPrice: 6, sellPrice: 3, category: 'material' },
-  stone: { id: 'stone', name: 'Pedra', icon: '🪨', buyPrice: 7, sellPrice: 3, category: 'material' },
+  wood: { id: 'wood', name: 'Madeira de Carvalho', icon: '🪵', buyPrice: 6, sellPrice: 3, category: 'material' },
+  stone: { id: 'stone', name: 'Pedra da Floresta', icon: '🪨', buyPrice: 7, sellPrice: 3, category: 'material' },
   iron_ore: { id: 'iron_ore', name: 'Minério de Ferro', icon: '⛓️', buyPrice: 18, sellPrice: 10, category: 'material' },
-  crystal: { id: 'crystal', name: 'Cristal Arcano', icon: '💎', buyPrice: 45, sellPrice: 28, category: 'rare' },
   berries: {
     id: 'berries',
     name: 'Frutas Silvestres',
     icon: '🫐',
     buyPrice: 8,
     sellPrice: 4,
-    edible: { hunger: 22, health: 8, energy: 6 },
+    edible: { hunger: 24, health: 10, energy: 8 },
     category: 'food',
   },
   herbs: {
@@ -124,185 +134,256 @@ export const RESOURCE_CATALOG: Record<ResourceId, ResourceCatalogEntry> = {
     icon: '🌿',
     buyPrice: 12,
     sellPrice: 6,
-    edible: { hunger: 8, health: 24, energy: 10 },
+    edible: { hunger: 8, health: 26, energy: 12 },
     category: 'food',
   },
   mushrooms: {
     id: 'mushrooms',
-    name: 'Cogumelo Luminoso',
+    name: 'Cogumelo da Mata',
     icon: '🍄',
-    buyPrice: 20,
-    sellPrice: 12,
-    edible: { hunger: 16, health: 14, energy: 20 },
+    buyPrice: 16,
+    sellPrice: 9,
+    edible: { hunger: 18, health: 14, energy: 18 },
     category: 'rare',
   },
   stew: {
     id: 'stew',
-    name: 'Ensopado da Floresta',
+    name: 'Ensopado Quente',
     icon: '🍲',
     buyPrice: 28,
     sellPrice: 16,
-    edible: { hunger: 55, health: 35, energy: 30 },
+    edible: { hunger: 60, health: 40, energy: 35 },
     category: 'food',
   },
   plank: { id: 'plank', name: 'Tábuas Refinadas', icon: '📐', buyPrice: 12, sellPrice: 6, category: 'crafted' },
   stone_brick: { id: 'stone_brick', name: 'Pedra Talhada', icon: '🧱', buyPrice: 14, sellPrice: 7, category: 'crafted' },
   iron_axe: { id: 'iron_axe', name: 'Machado de Ferro', icon: '🪓', buyPrice: 60, sellPrice: 30, category: 'crafted' },
-  lantern: { id: 'lantern', name: 'Lanterna Mística', icon: '🏮', buyPrice: 55, sellPrice: 25, category: 'crafted' },
+  lantern: { id: 'lantern', name: 'Lanterna de Bronze', icon: '🏮', buyPrice: 50, sellPrice: 24, category: 'crafted' },
 };
 
 export const CRAFTING_RECIPES: CraftingRecipe[] = [
   {
     id: 'craft_plank',
     name: 'Tábuas Refinadas (x2)',
-    description: 'Madeira serrada para paredes, pisos e móveis.',
+    description: 'Madeira aparelhada para paredes, pisos e telhados.',
     output: { item: 'plank', amount: 2 },
     cost: { wood: 2 },
   },
   {
     id: 'craft_brick',
     name: 'Pedra Talhada (x2)',
-    description: 'Alvenaria encaixada para fundações e lareiras.',
+    description: 'Blocos de cantaria encaixados para fundações e lareiras.',
     output: { item: 'stone_brick', amount: 2 },
     cost: { stone: 2 },
   },
   {
     id: 'craft_stew',
-    name: 'Ensopado da Floresta',
-    description: 'Restaura grande quantidade de fome, vida e energia.',
+    name: 'Ensopado Quente',
+    description: 'Restaura fome, vida e energia.',
     output: { item: 'stew', amount: 1 },
     cost: { berries: 2, herbs: 1 },
   },
   {
     id: 'craft_iron_axe',
     name: 'Machado de Ferro',
-    description: 'Dobra a eficiência ao cortar árvores e minerar.',
+    description: 'Aumenta o rendimento ao cortar madeira e minerar.',
     output: { item: 'iron_axe', amount: 1 },
     cost: { wood: 3, iron_ore: 2 },
-  },
-  {
-    id: 'craft_lantern',
-    name: 'Lanterna Mística',
-    description: 'Ilumina a floresta à noite com luz cristalina.',
-    output: { item: 'lantern', amount: 1 },
-    cost: { iron_ore: 1, crystal: 1 },
   },
 ];
 
 export const BUILDING_CATALOG: BuildingCatalogEntry[] = [
   {
+    type: 'wood_foundation',
+    name: 'Fundação Madeira',
+    category: 'fundacao',
+    cost: { wood: 3 },
+    footprint: { w: 4, h: 0.9, d: 4 },
+    collisionRadius: 0,
+  },
+  {
     type: 'stone_foundation',
-    name: 'Fundação de Pedra',
-    category: 'estrutura',
+    name: 'Fundação Pedra',
+    category: 'fundacao',
     cost: { stone: 3 },
     footprint: { w: 4, h: 1.0, d: 4 },
+    collisionRadius: 0,
   },
   {
     type: 'wood_floor',
     name: 'Piso de Carvalho',
     category: 'estrutura',
     cost: { wood: 2 },
-    footprint: { w: 4, h: 0.25, d: 4 },
+    footprint: { w: 4, h: 0.22, d: 4 },
+    collisionRadius: 0,
   },
   {
     type: 'timber_wall',
     name: 'Parede Enxaimel',
-    category: 'estrutura',
+    category: 'paredes',
     cost: { wood: 2, stone: 1 },
-    footprint: { w: 4, h: 3.1, d: 0.35 },
+    footprint: { w: 4, h: 3.1, d: 0.36 },
+    collisionRadius: 1.3,
+  },
+  {
+    type: 'stone_wall',
+    name: 'Parede de Pedra',
+    category: 'paredes',
+    cost: { stone: 3 },
+    footprint: { w: 4, h: 3.1, d: 0.42 },
+    collisionRadius: 1.3,
+  },
+  {
+    type: 'half_wall',
+    name: 'Meia Parede',
+    category: 'paredes',
+    cost: { wood: 1, stone: 1 },
+    footprint: { w: 4, h: 1.35, d: 0.34 },
+    collisionRadius: 1.2,
   },
   {
     type: 'window_wall',
     name: 'Parede c/ Janela',
-    category: 'estrutura',
+    category: 'paredes',
     cost: { wood: 2, stone: 1 },
-    footprint: { w: 4, h: 3.1, d: 0.35 },
+    footprint: { w: 4, h: 3.1, d: 0.36 },
+    collisionRadius: 1.3,
   },
   {
     type: 'door_wall',
     name: 'Parede c/ Porta',
-    category: 'estrutura',
+    category: 'paredes',
     cost: { wood: 3 },
-    footprint: { w: 4, h: 3.1, d: 0.35 },
-    interactiveLabel: 'Abrir/Fechar Porta',
+    footprint: { w: 4, h: 3.1, d: 0.36 },
+    collisionRadius: 0,
+    interactiveLabel: 'Abrir / Fechar Porta',
   },
   {
-    type: 'pitched_roof',
-    name: 'Telhado Inclinado',
-    category: 'telhado',
+    type: 'gable_roof',
+    name: 'Telhado Cedro',
+    category: 'telhados',
     cost: { wood: 3 },
-    footprint: { w: 4.3, h: 2.1, d: 4.3 },
+    footprint: { w: 4.4, h: 2.1, d: 4.4 },
+    collisionRadius: 0,
+  },
+  {
+    type: 'slate_roof',
+    name: 'Telhado Ardósia',
+    category: 'telhados',
+    cost: { wood: 2, stone: 2 },
+    footprint: { w: 4.4, h: 2.2, d: 4.4 },
+    collisionRadius: 0,
+  },
+  {
+    type: 'column',
+    name: 'Coluna de Carvalho',
+    category: 'estrutura',
+    cost: { wood: 1, stone: 1 },
+    footprint: { w: 0.5, h: 3.1, d: 0.5 },
+    collisionRadius: 0.45,
   },
   {
     type: 'wood_stairs',
-    name: 'Escada de Madeira',
+    name: 'Escada Madeira',
     category: 'estrutura',
     cost: { wood: 2 },
     footprint: { w: 2.2, h: 1.2, d: 2.8 },
+    collisionRadius: 0,
+  },
+  {
+    type: 'balcony',
+    name: 'Varanda c/ Grade',
+    category: 'estrutura',
+    cost: { wood: 3 },
+    footprint: { w: 4.0, h: 1.15, d: 2.2 },
+    collisionRadius: 0,
   },
   {
     type: 'fence',
-    name: 'Cerca Rústica',
-    category: 'exterior',
+    name: 'Cerca de Madeira',
+    category: 'estrutura',
     cost: { wood: 1 },
-    footprint: { w: 3.6, h: 1.1, d: 0.3 },
+    footprint: { w: 3.2, h: 1.25, d: 0.35 },
+    collisionRadius: 0.9,
   },
   {
     type: 'bed',
-    name: 'Cama Artesanal',
-    category: 'mobilia',
-    cost: { wood: 3, herbs: 1 },
-    footprint: { w: 1.5, h: 0.9, d: 2.2 },
+    name: 'Cama de Madeira',
+    category: 'interior',
+    cost: { wood: 3 },
+    footprint: { w: 1.4, h: 0.95, d: 2.2 },
+    collisionRadius: 0.85,
     interactiveLabel: 'Dormir até o Amanhecer',
   },
   {
-    type: 'campfire',
-    name: 'Fogueira de Pedra',
-    category: 'exterior',
-    cost: { wood: 2, stone: 2 },
-    footprint: { w: 1.4, h: 0.6, d: 1.4 },
-    interactiveLabel: 'Cozinhar Ensopado',
+    type: 'bed_king',
+    name: 'Cama Real',
+    category: 'interior',
+    cost: { wood: 4, herbs: 1 },
+    footprint: { w: 2.1, h: 1.02, d: 2.3 },
+    collisionRadius: 1.0,
+    interactiveLabel: 'Dormir até o Amanhecer',
   },
   {
-    type: 'table_chair',
-    name: 'Mesa e Cadeira',
-    category: 'mobilia',
-    cost: { wood: 3 },
-    footprint: { w: 1.8, h: 1.1, d: 1.8 },
+    type: 'table',
+    name: 'Mesa Redonda',
+    category: 'interior',
+    cost: { wood: 2 },
+    footprint: { w: 1.6, h: 0.85, d: 1.6 },
+    collisionRadius: 0.8,
+  },
+  {
+    type: 'chair',
+    name: 'Cadeira Artesanal',
+    category: 'interior',
+    cost: { wood: 1 },
+    footprint: { w: 0.75, h: 1.02, d: 0.75 },
+    collisionRadius: 0.4,
     interactiveLabel: 'Sentar e Descansar',
   },
   {
+    type: 'fireplace',
+    name: 'Lareira de Pedra',
+    category: 'interior',
+    cost: { stone: 3, wood: 2 },
+    footprint: { w: 1.8, h: 2.15, d: 1.1 },
+    collisionRadius: 0.85,
+    interactiveLabel: 'Cozinhar Ensopado Quente',
+  },
+  {
+    type: 'shelf',
+    name: 'Estante de Livros',
+    category: 'interior',
+    cost: { wood: 2 },
+    footprint: { w: 1.4, h: 1.95, d: 0.6 },
+    collisionRadius: 0.65,
+  },
+  {
     type: 'lantern_post',
-    name: 'Poste de Lanterna',
-    category: 'exterior',
+    name: 'Poste Lanterna',
+    category: 'estrutura',
     cost: { wood: 1, iron_ore: 1 },
-    footprint: { w: 0.6, h: 3.2, d: 0.6 },
+    footprint: { w: 0.6, h: 3.1, d: 0.6 },
+    collisionRadius: 0.35,
   },
   {
     type: 'storage_chest',
     name: 'Baú de Suprimentos',
-    category: 'mobilia',
+    category: 'interior',
     cost: { wood: 2, iron_ore: 1 },
     footprint: { w: 1.2, h: 0.85, d: 0.8 },
-    interactiveLabel: 'Abrir Baú',
+    collisionRadius: 0.6,
+    interactiveLabel: 'Abrir Mochila & Baú',
   },
 ];
 
 export const DEFAULT_APPEARANCE: PlayerAppearance = {
   name: 'Viajante',
-  body: 'athletic',
-  skinColor: '#d9a47c',
-  hairStyle: 'long',
-  hairColor: '#3a2518',
-  eyeColor: '#2d6a4f',
-  tunicColor: '#2c5f4b',
-  pantsColor: '#3e352d',
-  cloakEnabled: true,
-  cloakColor: '#7b2d26',
-  heldTool: 'axe',
+  model: 'adventurer_female',
+  tunicTint: '#ffffff',
+  accentTint: '#ffffff',
 };
 
-// WebSocket Client -> Server protocol messages
 export type ClientMessage =
   | { type: 'hello'; appearance: PlayerAppearance }
   | { type: 'move'; position: Vec3; yaw: number; anim: PlayerAnimState }
@@ -313,7 +394,6 @@ export type ClientMessage =
   | { type: 'harvest_node'; nodeId: string; resource: ResourceId; amount: number }
   | { type: 'chat'; text: string };
 
-// WebSocket Server -> Client protocol messages
 export type ServerMessage =
   | {
       type: 'welcome';

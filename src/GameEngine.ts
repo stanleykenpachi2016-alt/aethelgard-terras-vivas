@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   BuildingPieceData,
   CRAFTING_RECIPES,
@@ -8,83 +9,136 @@ import {
   RESOURCE_CATALOG,
   ResourceId,
 } from '@shared/protocol';
-import { AtmosphereSystem } from './atmosphere/AtmosphereSystem';
+import { AtmosphereSystem, SeasonType } from './atmosphere/AtmosphereSystem';
 import { AudioSystem } from './audio/AudioSystem';
 import { BuildingSystem } from './building/BuildingSystem';
+import { AssetLibrary } from './core/AssetLibrary';
 import { EcosystemManager } from './ecosystem/EcosystemManager';
+import { FarmPlotData, ProfessionId, ProfessionsAndFarming } from './gameplay/ProfessionsAndFarming';
 import { MultiplayerClient } from './network/MultiplayerClient';
 import { PlayerController } from './player/PlayerController';
 import { ResourceManager } from './resources/ResourceManager';
 import { GameHUD } from './ui/GameHUD';
 import { VegetationAndProps } from './world/VegetationAndProps';
 import { WaterSystem } from './world/WaterSystem';
-import { WorldTerrain } from './world/WorldTerrain';
+import { WATER_LEVEL, WorldTerrain } from './world/WorldTerrain';
 
-const SAVE_KEY = 'aethelgard_terras_vivas_save_v1';
+const SAVE_KEY = 'aethelgard_terras_vivas_v2_save';
 
 interface SavedProfile {
   appearance: PlayerAppearance;
   inventory: InventoryMap;
   gold: number;
   worldTime: number;
+  season: SeasonType;
   buildings: BuildingPieceData[];
+  farmPlots?: FarmPlotData[];
+  professions?: Partial<Record<ProfessionId, { xp: number; level: number }>>;
 }
 
 /**
- * Core GameEngine orchestrating all modular subsystems:
- * - Organic WorldTerrain, WaterSystem, VegetationAndProps
- * - PlayerController & CharacterMesh
- * - Autonomous EcosystemManager (wildlife + Brazilian folklore)
- * - ResourceManager & Traveling Merchant NPC
- * - Modular BuildingSystem
- * - Dynamic AtmosphereSystem, AudioSystem, MultiplayerClient, and GameHUD
+ * Core GameEngine orchestrating the Milestone 1 Stylized Fantasy Vertical Slice:
+ * - Async glTF 2.0 / GLB AssetLibrary preloading with stylized loading overlay.
+ * - Real IBL reflections via PMREMGenerator + RoomEnvironment & ACESFilmic tone mapping.
+ * - Forest biome, flowing crystal river, wooden bridge, detailed Hero Cottage, rigged
+ *   character + animations, rigged deer/wolf/fox/horse/cow AI, living village NPCs,
+ *   modular building with Move mode, farming plots, 11 professions, and multiplayer sync.
  */
 export class GameEngine {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
+  private readonly assets = new AssetLibrary();
 
-  private readonly terrain: WorldTerrain;
-  private readonly water: WaterSystem;
-  private readonly flora: VegetationAndProps;
-  private readonly atmosphere: AtmosphereSystem;
-  private readonly ecosystem: EcosystemManager;
-  private readonly resources: ResourceManager;
-  private readonly building: BuildingSystem;
-  private readonly player: PlayerController;
-  private readonly audio: AudioSystem;
-  private readonly multiplayer: MultiplayerClient;
-  private readonly hud: GameHUD;
+  private terrain!: WorldTerrain;
+  private water!: WaterSystem;
+  private flora!: VegetationAndProps;
+  private atmosphere!: AtmosphereSystem;
+  private ecosystem!: EcosystemManager;
+  private resources!: ResourceManager;
+  private farming!: ProfessionsAndFarming;
+  private building!: BuildingSystem;
+  private player!: PlayerController;
+  private audio!: AudioSystem;
+  private multiplayer!: MultiplayerClient;
+  private hud!: GameHUD;
 
   private appearance: PlayerAppearance = { ...DEFAULT_APPEARANCE };
   private inventory: InventoryMap = {
-    wood: 10,
-    stone: 8,
-    iron_ore: 2,
-    berries: 4,
-    herbs: 2,
+    wood: 14,
+    stone: 12,
+    iron_ore: 3,
+    berries: 5,
+    herbs: 3,
   };
-  private gold = 120;
+  private gold = 150;
 
   private clock = new THREE.Clock();
   private hudSyncAccum = 0;
+  private exploreXpAccum = 0;
   private rafId = 0;
+  private ready = false;
 
-  constructor(canvas: HTMLCanvasElement, hudRoot: HTMLElement) {
-    // 1. High-craft WebGL2 renderer with mobile-friendly pixel ratio & ACES tone mapping
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly hudRoot: HTMLElement,
+  ) {
     const isMobile = window.innerWidth <= 860 || 'ontouchstart' in window;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !isMobile, powerPreference: 'high-performance' });
+    const gl = this.renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererStr = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : '';
+    const isSoftwareGL = /swiftshader|llvmpipe|software/i.test(rendererStr);
+
+    this.renderer.setPixelRatio(isSoftwareGL ? 1 : Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = isSoftwareGL ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(isMobile ? 64 : 58, window.innerWidth / window.innerHeight, 0.25, 420);
 
-    // 2. Load saved profile if present
+    // Real PBR Image-Based Lighting (IBL) for rich reflections & cohesive BotW lighting
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = envRT.texture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(isMobile ? 62 : 55, window.innerWidth / window.innerHeight, 0.2, 340);
+
+    void this.boot(isMobile, isSoftwareGL);
+  }
+
+  private isSoftwareGL = false;
+  private frameCounter = 0;
+
+  private async boot(isMobile: boolean, isSoftwareGL: boolean): Promise<void> {
+    this.isSoftwareGL = isSoftwareGL;
+    // Stylized loading overlay while real glTF 2.0 / GLB assets stream in
+    this.hudRoot.innerHTML = `
+      <div class="loading-screen" id="loading-screen">
+        <div class="loading-card">
+          <div class="loading-title">AETHELGARD: TERRAS VIVAS</div>
+          <div class="loading-sub">Carregando modelos 3D esqueléticos, floresta estilizada e vila...</div>
+          <div class="loading-bar-track"><div class="loading-bar-fill" id="load-fill" style="width:4%"></div></div>
+          <div class="loading-pct" id="load-pct">0%</div>
+        </div>
+      </div>
+    `;
+
+    const fillEl = this.hudRoot.querySelector('#load-fill') as HTMLElement | null;
+    const pctEl = this.hudRoot.querySelector('#load-pct') as HTMLElement | null;
+
+    await this.assets.preloadAll((loaded, total) => {
+      const pct = Math.round((loaded / total) * 100);
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      if (pctEl) pctEl.textContent = `${pct}% (${loaded}/${total} assets 3D)`;
+    });
+
     const saved = this.loadProfile();
     if (saved) {
       this.appearance = { ...DEFAULT_APPEARANCE, ...saved.appearance };
@@ -92,47 +146,56 @@ export class GameEngine {
       this.gold = saved.gold;
     }
 
-    // 3. Instantiate world subsystems
-    this.terrain = new WorldTerrain(4207);
+    // Build vertical slice world subsystems
+    this.terrain = new WorldTerrain(5129);
     this.scene.add(this.terrain.mesh);
 
     this.water = new WaterSystem(this.terrain);
     this.scene.add(this.water.group);
 
-    this.flora = new VegetationAndProps(this.terrain);
+    this.flora = new VegetationAndProps(this.terrain, this.assets);
     this.scene.add(this.flora.group);
 
-    this.atmosphere = new AtmosphereSystem(this.scene);
-    if (saved) this.atmosphere.worldTime = saved.worldTime;
+    this.atmosphere = new AtmosphereSystem(this.scene, isMobile);
+    if (saved) {
+      this.atmosphere.worldTime = saved.worldTime;
+      if (saved.season) this.atmosphere.season = saved.season;
+    }
     this.scene.add(this.atmosphere.group);
 
-    this.ecosystem = new EcosystemManager(this.terrain);
+    this.ecosystem = new EcosystemManager(this.terrain, this.assets);
     this.scene.add(this.ecosystem.group);
 
-    this.resources = new ResourceManager(this.terrain);
+    this.resources = new ResourceManager(this.terrain, this.assets);
     this.scene.add(this.resources.group);
 
-    this.building = new BuildingSystem(this.terrain);
-    if (saved?.buildings?.length) {
-      this.building.loadAll(saved.buildings);
-    } else {
-      this.building.seedStarterCamp();
+    this.farming = new ProfessionsAndFarming(this.terrain, this.assets);
+    if (saved) {
+      this.farming.loadPlots(saved.farmPlots);
+      this.farming.loadProfessions(saved.professions);
     }
+    this.scene.add(this.farming.group);
+
+    this.building = new BuildingSystem(this.terrain, this.assets);
+    if (saved?.buildings?.length) this.building.loadAll(saved.buildings);
+    else this.building.seedStarterPlot();
     this.scene.add(this.building.group);
 
     this.audio = new AudioSystem();
 
     this.player = new PlayerController(
       this.terrain,
+      this.assets,
       this.camera,
-      canvas,
+      this.canvas,
       this.appearance,
+      () => this.building.getColliders(),
       (inWater) => this.audio.playFootstep(inWater),
+      () => this.handleContextInteract(),
     );
     this.scene.add(this.player.character.root);
 
-    // 4. Authoritative Multiplayer client foundation
-    this.multiplayer = new MultiplayerClient({
+    this.multiplayer = new MultiplayerClient(this.assets, {
       onStatusChange: (status, detail) => {
         this.hud.updateMultiplayerBadge(status, detail, this.multiplayer.getPeerCount());
         this.refreshModal();
@@ -142,41 +205,29 @@ export class GameEngine {
         this.atmosphere.weather = msg.weather;
         if (msg.buildings.length > 0) this.building.loadAll(msg.buildings);
         for (const id of msg.depletedNodes) this.resources.setNodeDepletedRemote(id, true);
-        this.hud.showToast('Conectado ao mundo multiplayer! Estruturas sincronizadas.');
+        this.hud.showToast('Conectado ao mundo multiplayer!');
         this.refreshModal();
       },
-      onBuildingPlaced: (piece) => {
-        this.building.addPieceFromData(piece);
-      },
-      onBuildingRemoved: (pieceId) => {
-        this.building.removePieceById(pieceId);
-      },
-      onDoorToggled: (pieceId, doorOpen) => {
-        this.building.toggleDoor(pieceId, doorOpen);
-      },
-      onNodeHarvested: (nodeId) => {
-        this.resources.setNodeDepletedRemote(nodeId, true);
-      },
-      onNodeRegrown: (nodeId) => {
-        this.resources.setNodeDepletedRemote(nodeId, false);
-      },
+      onBuildingPlaced: (piece) => this.building.addPieceFromData(piece),
+      onBuildingRemoved: (pieceId) => this.building.removePieceById(pieceId),
+      onDoorToggled: (pieceId, doorOpen) => this.building.toggleDoor(pieceId, doorOpen),
+      onNodeHarvested: (nodeId) => this.resources.setNodeDepletedRemote(nodeId, true),
+      onNodeRegrown: (nodeId) => this.resources.setNodeDepletedRemote(nodeId, false),
       onChat: (name, text) => {
         this.hud.appendChat(name, text);
         this.hud.showToast(`${name}: ${text}`);
         this.refreshModal();
       },
-      onRejected: (reason) => {
-        this.hud.showToast(`⚠️ ${reason}`);
-      },
+      onRejected: (reason) => this.hud.showToast(`⚠️ ${reason}`),
     });
     this.scene.add(this.multiplayer.group);
 
-    // 5. Interactive Fantasy HUD (Mobile + Desktop)
-    this.hud = new GameHUD(hudRoot, this.terrain, {
+    this.hud = new GameHUD(this.hudRoot, this.terrain, {
       onAppearanceChange: (next) => {
         this.appearance = next;
         this.player.character.applyAppearance(next);
         this.multiplayer.notifyAppearance(next);
+        this.awardProfessionXp('tailor', 8);
         this.saveProfile(false);
       },
       onEatItem: (item) => this.eatItem(item),
@@ -193,9 +244,10 @@ export class GameEngine {
         this.building.rotatePiece();
         this.audio.playDoor();
       },
+      onMoveBuildPiece: () => this.moveNearestBuilding(),
       onToggleSnap: () => {
         const on = this.building.toggleSnap();
-        this.hud.showToast(`Encaixe arquitetônico: ${on ? 'Ativado' : 'Livre'}`);
+        this.hud.showToast(`Encaixe estrutural: ${on ? 'Ativado' : 'Livre'}`);
         this.refreshBuildBar();
       },
       onDemolishNearest: () => this.demolishNearestBuilding(),
@@ -210,7 +262,12 @@ export class GameEngine {
         this.atmosphere.autoWeather = false;
         this.refreshModal();
       },
-      onTeleportBiome: (x, z, label) => {
+      onSetSeason: (s) => {
+        this.atmosphere.season = s;
+        this.hud.showToast(`Estação alterada para ${this.atmosphere.getSeasonDisplayName(s)}`);
+        this.refreshModal();
+      },
+      onTeleportLocation: (x, z, label) => {
         this.player.teleportTo(x, z);
         this.hud.showToast(`Viajou para ${label}`);
       },
@@ -228,14 +285,24 @@ export class GameEngine {
       onInteract: () => this.handleContextInteract(),
     });
 
-    this.bindHotkeys(canvas);
+    this.bindHotkeys();
     window.addEventListener('resize', () => this.onResize());
 
-    this.hud.showToast('Bem-vindo a Aethelgard! Use o joystick para explorar, arraste a tela para girar a câmera e toque ✋ ou 🏡.');
+    this.ready = true;
+    this.clock.start();
+    this.hud.showToast('Bem-vindo a Aethelgard! Explore a Vila da Floresta, dome o cavalo, cultive na horta ou construa sua casa!');
     this.startLoop();
   }
 
-  private bindHotkeys(canvas: HTMLCanvasElement): void {
+  private awardProfessionXp(id: ProfessionId, xp: number): void {
+    const res = this.farming.addXp(id, xp);
+    if (res.leveledUp) {
+      this.audio.playCoin();
+      this.hud.showToast(`🌟 Subiu de nível em ${res.name}: Nível ${res.level}!`);
+    }
+  }
+
+  private bindHotkeys(): void {
     const unlockAudio = () => this.audio.unlock();
     window.addEventListener('pointerdown', unlockAudio, { once: true });
     window.addEventListener('keydown', unlockAudio, { once: true });
@@ -244,36 +311,22 @@ export class GameEngine {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
         return;
       }
-
       if (e.code === 'Escape') {
         if (this.hud.activeModal !== 'none') this.hud.closeModal();
         else if (this.building.isBuildMode) this.toggleBuildMode();
         return;
       }
-
-      if (e.code === 'KeyC') {
-        this.hud.toggleModal('character');
-        return;
-      }
+      if (e.code === 'KeyC') return this.hud.toggleModal('character');
       if (e.code === 'KeyI' || e.code === 'Tab') {
         e.preventDefault();
-        this.hud.toggleModal('inventory');
-        return;
+        return this.hud.toggleModal('inventory');
       }
-      if (e.code === 'KeyT') {
-        this.hud.toggleModal('world');
-        return;
-      }
-      if (e.code === 'KeyM') {
-        this.hud.toggleModal('multiplayer');
-        return;
-      }
+      if (e.code === 'KeyT') return this.hud.toggleModal('world');
+      if (e.code === 'KeyM') return this.hud.toggleModal('multiplayer');
       if (e.code === 'KeyB') {
         if (this.hud.activeModal !== 'none') this.hud.closeModal();
-        this.toggleBuildMode();
-        return;
+        return this.toggleBuildMode();
       }
-
       if (this.hud.activeModal !== 'none') return;
 
       if (e.code === 'KeyE') {
@@ -284,14 +337,12 @@ export class GameEngine {
         else if (e.code === 'KeyG') {
           this.building.toggleSnap();
           this.refreshBuildBar();
-        } else if (e.code === 'KeyX') {
-          this.demolishNearestBuilding();
-        }
+        } else if (e.code === 'KeyX') this.demolishNearestBuilding();
+        else if (e.code === 'KeyU') this.moveNearestBuilding();
       }
     });
 
-    // Double-click canvas in Build Mode places current architectural piece smoothly
-    canvas.addEventListener('dblclick', () => {
+    this.canvas.addEventListener('dblclick', () => {
       if (this.building.isBuildMode && this.hud.activeModal === 'none') {
         this.placeCurrentBuilding();
       }
@@ -302,7 +353,7 @@ export class GameEngine {
     this.building.setBuildMode(!this.building.isBuildMode);
     this.refreshBuildBar();
     if (this.building.isBuildMode) {
-      this.hud.showToast('Modo Construção: [F] ou Duplo-Clique para posicionar, [R] girar, [X] demolir.');
+      this.hud.showToast('Modo Construção: toque ✅ Colocar, 🔄 Girar, ✋ Mover ou 🗑️ Remover.');
     }
   }
 
@@ -311,6 +362,7 @@ export class GameEngine {
       this.building.isBuildMode,
       this.building.selectedType,
       this.building.snapEnabled,
+      Boolean(this.building.movingPieceData),
       this.inventory,
     );
   }
@@ -319,10 +371,12 @@ export class GameEngine {
     this.hud.renderActiveModal({
       appearance: this.appearance,
       inventory: this.inventory,
+      professions: Object.values(this.farming.professions),
       gold: this.gold,
       worldTime: this.atmosphere.worldTime,
       timeSpeed: this.atmosphere.timeSpeed,
       weather: this.atmosphere.weather,
+      season: this.atmosphere.season,
     });
   }
 
@@ -332,20 +386,39 @@ export class GameEngine {
       this.hud.showToast(`⚠️ ${res.reason ?? 'Não foi possível construir aqui.'}`);
       return;
     }
+    this.player.character.triggerGatherSwing();
     this.audio.playBuild();
     this.multiplayer.notifyBuildingPlaced(res.piece);
+    if (!res.moved) this.awardProfessionXp('carpenter', 18);
     this.refreshBuildBar();
     this.saveProfile(false);
-    this.hud.showToast(`🏡 Construído: ${this.building.getCatalogEntry(res.piece.type).name}`);
+    const label = this.building.getCatalogEntry(res.piece.type).name;
+    this.hud.showToast(res.moved ? `✋ Reposicionado: ${label}` : `🏡 Construído: ${label}`);
+  }
+
+  private moveNearestBuilding(): void {
+    if (this.building.movingPieceData) {
+      this.building.cancelMoveIfActive();
+      this.refreshBuildBar();
+      this.hud.showToast('Movimentação cancelada.');
+      return;
+    }
+    const picked = this.building.startMoveNearest(this.player.position);
+    if (!picked) {
+      this.hud.showToast('Aproxime-se de uma peça construída para movê-la.');
+      return;
+    }
+    this.audio.playDoor();
+    this.refreshBuildBar();
+    this.hud.showToast(`✋ Movendo ${this.building.getCatalogEntry(picked.type).name} — posicione e toque ✅ Soltar.`);
   }
 
   private demolishNearestBuilding(): void {
     const removed = this.building.removeNearestPiece(this.player.position);
     if (!removed) {
-      this.hud.showToast('Nenhuma estrutura próxima para demolir.');
+      this.hud.showToast('Nenhuma estrutura próxima para remover.');
       return;
     }
-    // Refund 50% of primary material
     const entry = this.building.getCatalogEntry(removed.type);
     for (const [k, v] of Object.entries(entry.cost)) {
       const resId = k as ResourceId;
@@ -358,14 +431,97 @@ export class GameEngine {
     this.hud.showToast(`🗑️ Removido: ${entry.name}`);
   }
 
+  private isOnRiverbankForFishing(): boolean {
+    const h = this.terrain.getHeight(this.player.position.x, this.player.position.z);
+    return !this.player.activeMount && this.terrain.getRiverFactor(this.player.position.x, this.player.position.z) > 0.2 && h > WATER_LEVEL - 0.15 && h < 1.65;
+  }
+
   private handleContextInteract(): void {
-    // 1. Check Traveling Merchant proximity
-    if (this.resources.isNearMerchant(this.player.position)) {
-      this.hud.toggleModal('merchant');
+    // 0. If currently riding a horse, E dismounts safely
+    if (this.player.activeMount) {
+      this.player.dismountHorse();
+      this.ecosystem.releaseHorse('horse_0');
+      this.hud.showToast('🐴 Você desmontou do cavalo.');
       return;
     }
 
-    // 2. Check interactive built furniture/doors (Door, Bed, Campfire, Chair, Chest)
+    // 1. Living Settlement NPCs (Merchant Bento opens shop; Clara & Aldric speak)
+    const npc = this.resources.findNearestNPC(this.player.position);
+    if (npc) {
+      npc.character.triggerWave();
+      if (npc.role === 'merchant') {
+        this.hud.toggleModal('merchant');
+      } else {
+        const line = npc.dialogues[Math.floor(Math.random() * npc.dialogues.length)];
+        this.hud.showToast(`💬 ${npc.name} (${npc.title}): "${line}"`);
+      }
+      return;
+    }
+
+    // 2. Wild/Tamed Horse Mount & Dairy Cows
+    const animal = this.ecosystem.findNearestInteractableAnimal(this.player.position);
+    if (animal) {
+      if (animal.species === 'horse') {
+        if (!animal.tamed) {
+          animal.tameProgress = (animal.tameProgress ?? 0) + 50;
+          this.player.character.triggerWave();
+          if (animal.tameProgress >= 100) {
+            animal.tamed = true;
+            animal.displayName = 'Cavalo Domado (Montaria)';
+            this.audio.playCoin();
+            this.awardProfessionXp('hunter', 30);
+            this.hud.showToast('🐴 Cavalo domado com sucesso! Toque novamente para montar!');
+          } else {
+            this.hud.showToast('🐴 Você acalmou o cavalo (50%) — aproxime-se e toque novamente para domar!');
+          }
+          return;
+        }
+        const adapter = this.ecosystem.createRideAdapter(animal);
+        this.player.mountHorse(adapter);
+        this.audio.playDoor();
+        this.hud.showToast('🐴 Montado! Use o joystick/WASD para galopar e [E] para desmontar.');
+        return;
+      }
+      if (animal.species === 'cow') {
+        if (animal.milkReady) {
+          animal.milkReady = false;
+          animal.milkTimer = 40;
+          this.gold += 12;
+          this.player.character.triggerGatherSwing();
+          this.audio.playCoin();
+          this.awardProfessionXp('farmer', 16);
+          this.hud.showToast('🥛 Leite fresco ordenhado e vendido! (+🪙12, +16 XP Agricultor)');
+        } else {
+          this.hud.showToast('🐄 A vaca foi alimentada e está descansando — leite pronto em breve.');
+        }
+        return;
+      }
+    }
+
+    // 3. Persistent Crop Farming Plots
+    const plot = this.farming.findNearestPlot(this.player.position);
+    if (plot) {
+      this.player.character.triggerGatherSwing();
+      const res = this.farming.interactPlot(plot);
+      if (res.action === 'harvested') {
+        this.gold += res.goldReward ?? 15;
+        this.inventory.berries = (this.inventory.berries ?? 0) + 2;
+        this.audio.playCoin();
+        this.awardProfessionXp('farmer', 25);
+        this.saveProfile(false);
+      } else if (res.action === 'planted') {
+        this.audio.playBuild();
+        this.awardProfessionXp('farmer', 12);
+        this.saveProfile(false);
+      } else if (res.action === 'watered') {
+        this.audio.playFootstep(true);
+        this.awardProfessionXp('farmer', 8);
+      }
+      this.hud.showToast(res.message);
+      return;
+    }
+
+    // 4. Interactive Modular Buildings (Door, Bed, Fireplace, Chair, Chest)
     const interactive = this.building.findNearestInteractive(this.player.position);
     if (interactive) {
       const t = interactive.data.type;
@@ -376,34 +532,33 @@ export class GameEngine {
         this.hud.showToast(opened ? '🚪 Porta aberta.' : '🚪 Porta fechada.');
         return;
       }
-      if (t === 'bed') {
+      if (t === 'bed' || t === 'bed_king') {
         this.atmosphere.advanceToDawn();
         this.player.vitals.energy = this.player.vitals.maxEnergy;
         this.player.vitals.health = this.player.vitals.maxHealth;
         this.audio.playCoin();
-        this.hud.showToast('🌅 Você descansou profundamente até o amanhecer! Energia restaurada.');
+        this.hud.showToast('🌅 Você dormiu profundamente até o amanhecer! Energia e Vida restauradas.');
         return;
       }
-      if (t === 'campfire') {
+      if (t === 'fireplace') {
         if ((this.inventory.berries ?? 0) >= 2 && (this.inventory.herbs ?? 0) >= 1) {
           this.inventory.berries = (this.inventory.berries ?? 0) - 2;
           this.inventory.herbs = (this.inventory.herbs ?? 0) - 1;
           this.inventory.stew = (this.inventory.stew ?? 0) + 1;
           this.audio.playCoin();
-          this.hud.showToast('🍲 Você preparou um Ensopado da Floresta na fogueira!');
+          this.awardProfessionXp('cook', 24);
+          this.hud.showToast('🍲 Preparou um Ensopado Quente na lareira! (+24 XP Cozinheiro)');
         } else {
-          this.hud.showToast('🔥 Fogueira acesa! Junte 2x Frutas + 1x Erva para cozinhar Ensopado.');
+          this.hud.showToast('🔥 Lareira acesa! Traga 2x Frutas + 1x Erva para cozinhar Ensopado.');
         }
         return;
       }
-      if (t === 'table_chair') {
-        const sitPos = new THREE.Vector3(
-          interactive.data.position.x,
-          interactive.data.position.y + 0.15,
-          interactive.data.position.z + 1.05,
+      if (t === 'chair') {
+        this.player.sitAt(
+          new THREE.Vector3(interactive.data.position.x, interactive.data.position.y + 0.1, interactive.data.position.z),
+          interactive.data.rotationY,
         );
-        this.player.sitAt(sitPos, interactive.data.rotationY + Math.PI);
-        this.hud.showToast('🪑 Sentado descansando. Pressione WASD ou Espaço para levantar.');
+        this.hud.showToast('🪑 Sentado descansando. Mova ou pule para levantar.');
         return;
       }
       if (t === 'storage_chest') {
@@ -412,7 +567,7 @@ export class GameEngine {
       }
     }
 
-    // 3. Check harvestable resource nodes
+    // 5. Harvestable Forest Resources
     const node = this.resources.findNearestHarvestable(this.player.position);
     if (node) {
       const hasAxe = (this.inventory.iron_axe ?? 0) > 0;
@@ -420,14 +575,29 @@ export class GameEngine {
       const result = this.resources.harvestNode(node, mult);
       if (result) {
         this.player.character.triggerGatherSwing();
-        this.audio.playGather(result.resource === 'crystal' || result.resource === 'mushrooms');
+        this.audio.playGather(result.resource === 'mushrooms');
         this.inventory[result.resource] = (this.inventory[result.resource] ?? 0) + result.amount;
-        this.player.vitals.stamina = Math.max(0, this.player.vitals.stamina - 7);
+        this.player.vitals.stamina = Math.max(0, this.player.vitals.stamina - 6);
         this.multiplayer.notifyHarvest(node.id, result.resource, result.amount);
+        if (result.resource === 'wood') this.awardProfessionXp('carpenter', 12);
+        else if (result.resource === 'stone' || result.resource === 'iron_ore') this.awardProfessionXp('miner', 14);
+        else this.awardProfessionXp('farmer', 10);
         this.refreshBuildBar();
         const cat = RESOURCE_CATALOG[result.resource];
         this.hud.showToast(`+${result.amount} ${cat.icon} ${cat.name}`);
       }
+      return;
+    }
+
+    // 6. Peaceful River Fishing along the Emerald Riverbank
+    if (this.isOnRiverbankForFishing()) {
+      this.player.character.triggerGatherSwing();
+      this.audio.playFootstep(true);
+      const reward = 10 + this.farming.professions.fisherman.level * 3;
+      this.gold += reward;
+      this.inventory.berries = (this.inventory.berries ?? 0) + 1;
+      this.awardProfessionXp('fisherman', 22);
+      this.hud.showToast(`🎣 Pescou uma Truta do Rio Esmeralda! (+🪙${reward}, +22 XP Pescador)`);
     }
   }
 
@@ -457,10 +627,9 @@ export class GameEngine {
       this.inventory[id] = (this.inventory[id] ?? 0) - (v ?? 0);
     }
     this.inventory[recipe.output.item] = (this.inventory[recipe.output.item] ?? 0) + recipe.output.amount;
-    if (recipe.output.item === 'lantern') {
-      this.appearance.heldTool = 'lantern';
-      this.player.character.applyAppearance(this.appearance);
-    }
+    if (recipe.output.item === 'iron_axe') this.awardProfessionXp('blacksmith', 28);
+    else if (recipe.output.item === 'stew') this.awardProfessionXp('cook', 22);
+    else this.awardProfessionXp('carpenter', 16);
     this.audio.playBuild();
     this.hud.showToast(`✨ Fabricado: ${recipe.name}`);
     this.refreshBuildBar();
@@ -477,6 +646,7 @@ export class GameEngine {
     this.gold -= entry.buyPrice;
     this.inventory[item] = (this.inventory[item] ?? 0) + 1;
     this.audio.playCoin();
+    this.awardProfessionXp('merchant', 8);
     this.hud.showToast(`Comprou ${entry.icon} ${entry.name} por 🪙${entry.buyPrice}`);
     this.refreshBuildBar();
     this.refreshModal();
@@ -487,9 +657,12 @@ export class GameEngine {
     const entry = RESOURCE_CATALOG[item];
     if ((this.inventory[item] ?? 0) <= 0) return;
     this.inventory[item] = (this.inventory[item] ?? 0) - 1;
-    this.gold += entry.sellPrice;
+    const bonus = Math.floor(this.farming.professions.merchant.level * 0.5);
+    const total = entry.sellPrice + bonus;
+    this.gold += total;
     this.audio.playCoin();
-    this.hud.showToast(`Vendeu ${entry.icon} ${entry.name} por +🪙${entry.sellPrice}`);
+    this.awardProfessionXp('merchant', 12);
+    this.hud.showToast(`Vendeu ${entry.icon} ${entry.name} por +🪙${total}`);
     this.refreshBuildBar();
     this.refreshModal();
     this.saveProfile(false);
@@ -502,20 +675,22 @@ export class GameEngine {
         inventory: this.inventory,
         gold: this.gold,
         worldTime: this.atmosphere.worldTime,
+        season: this.atmosphere.season,
         buildings: this.building.exportData(),
+        farmPlots: this.farming.exportPlots(),
+        professions: this.farming.exportProfessions(),
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
-      if (notify) this.hud.showToast('💾 Progresso e construções salvos localmente!');
+      if (notify) this.hud.showToast('💾 Casa, fazenda, profissões e progresso salvos!');
     } catch {
-      if (notify) this.hud.showToast('⚠️ Armazenamento local indisponível neste navegador.');
+      if (notify) this.hud.showToast('⚠️ Armazenamento local indisponível.');
     }
   }
 
   private loadProfile(): SavedProfile | null {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return null;
-      return JSON.parse(raw) as SavedProfile;
+      return raw ? (JSON.parse(raw) as SavedProfile) : null;
     } catch {
       return null;
     }
@@ -526,8 +701,31 @@ export class GameEngine {
       this.hud.setInteractionPrompt(null);
       return;
     }
-    if (this.resources.isNearMerchant(this.player.position)) {
-      this.hud.setInteractionPrompt('[E] Negociar com Bento, o Mercador Viajante');
+    if (this.player.activeMount) {
+      this.hud.setInteractionPrompt(
+        `🐴 ${this.player.activeMount.displayName} (Vigor ${Math.round(this.player.activeMount.stamina)}%) — [E] Desmontar`,
+      );
+      return;
+    }
+    const npc = this.resources.findNearestNPC(this.player.position);
+    if (npc) {
+      this.hud.setInteractionPrompt(
+        npc.role === 'merchant' ? `[E] Negociar com ${npc.name} (${npc.title})` : `[E] Conversar com ${npc.name} (${npc.title})`,
+      );
+      return;
+    }
+    const animal = this.ecosystem.findNearestInteractableAnimal(this.player.position);
+    if (animal) {
+      if (animal.species === 'horse') {
+        this.hud.setInteractionPrompt(animal.tamed ? '[E] Montar no Cavalo' : '[E] Acalmar / Domar Cavalo Selvagem');
+      } else {
+        this.hud.setInteractionPrompt(animal.milkReady ? '[E] Ordenhar Vaca Leiteira' : '[E] Fazer Carinho na Vaca');
+      }
+      return;
+    }
+    const plot = this.farming.findNearestPlot(this.player.position);
+    if (plot) {
+      this.hud.setInteractionPrompt(this.farming.getPlotPrompt(plot));
       return;
     }
     const interactive = this.building.findNearestInteractive(this.player.position);
@@ -542,6 +740,10 @@ export class GameEngine {
       this.hud.setInteractionPrompt(`[E] Coletar ${cat.icon} ${cat.name}`);
       return;
     }
+    if (this.isOnRiverbankForFishing()) {
+      this.hud.setInteractionPrompt('[E] Pescar no Rio Esmeralda 🎣');
+      return;
+    }
     this.hud.setInteractionPrompt(null);
   }
 
@@ -552,15 +754,22 @@ export class GameEngine {
   }
 
   private startLoop(): void {
-    const animate = () => {
-      this.rafId = requestAnimationFrame(animate);
+    const stepFrame = () => {
+      if (this.isSoftwareGL) {
+        this.rafId = window.setTimeout(() => {
+          requestAnimationFrame(stepFrame);
+        }, 55);
+      } else {
+        this.rafId = requestAnimationFrame(stepFrame);
+      }
+      if (!this.ready) return;
+
       const dt = Math.min(this.clock.getDelta(), 0.05);
       const elapsed = this.clock.elapsedTime;
-
       const currentBiome = this.terrain.getPrimaryBiome(this.player.position.x, this.player.position.z);
 
-      this.atmosphere.update(dt, elapsed, this.player.position, currentBiome);
-      this.player.update(dt, this.atmosphere.nightFactor);
+      this.atmosphere.update(dt, elapsed, this.player.position);
+      this.player.update(dt);
       this.water.update(
         dt,
         elapsed,
@@ -572,16 +781,30 @@ export class GameEngine {
       this.flora.update(elapsed, this.atmosphere.nightFactor);
       this.ecosystem.update(
         dt,
-        elapsed,
         this.player.position,
         this.player.isSprinting,
         this.atmosphere.nightFactor,
         this.atmosphere.weather,
+        this.atmosphere.season === 'winter',
       );
-      this.resources.update(dt, elapsed, this.player.position, this.atmosphere.nightFactor);
+      this.resources.update(dt, this.player.position, this.atmosphere.nightFactor);
+      this.farming.update(
+        dt,
+        this.atmosphere.weather === 'rain' || this.atmosphere.weather === 'storm',
+        this.atmosphere.getSeasonGrowthMultiplier(),
+      );
       this.building.updateGhost(this.player.position, this.player.yaw, this.inventory);
       this.building.update(dt, elapsed, this.atmosphere.nightFactor);
       this.audio.updateAmbience(dt, this.atmosphere.nightFactor, this.atmosphere.weather);
+
+      // Gentle Explorer XP while roaming the forest valley
+      if (this.player.animState === 'walk' || this.player.animState === 'run' || this.player.animState === 'sprint') {
+        this.exploreXpAccum += dt;
+        if (this.exploreXpAccum >= 12) {
+          this.exploreXpAccum = 0;
+          this.awardProfessionXp('explorer', 6);
+        }
+      }
 
       this.multiplayer.broadcastMove(
         dt,
@@ -593,17 +816,16 @@ export class GameEngine {
         Number(this.player.yaw.toFixed(3)),
         this.player.animState,
       );
-      this.multiplayer.update(dt, this.atmosphere.nightFactor);
+      this.multiplayer.update(dt);
 
-      // Refresh HUD & Minimap at 10Hz to keep main loop buttery smooth
       this.hudSyncAccum += dt;
       if (this.hudSyncAccum >= 0.1) {
         this.hudSyncAccum = 0;
         this.hud.updateStatus(
           this.terrain.getBiomeDisplayName(currentBiome),
           this.atmosphere.formatClock(),
+          this.atmosphere.getSeasonDisplayName(),
           this.atmosphere.getWeatherDisplayName(),
-          this.atmosphere.weather,
           this.player.vitals,
           this.gold,
         );
@@ -612,16 +834,19 @@ export class GameEngine {
           this.player.position.z,
           this.player.yaw,
           this.ecosystem.animals,
-          this.resources.merchantPos.x,
-          this.resources.merchantPos.z,
+          this.resources.npcs,
           this.building.placed.map((b) => ({ x: b.data.position.x, z: b.data.position.z })),
         );
         this.updateContextualPrompt();
       }
 
+      this.frameCounter++;
+      if (this.frameCounter % (this.isSoftwareGL ? 6 : 2) === 0) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
       this.renderer.render(this.scene, this.camera);
     };
-    animate();
+    stepFrame();
   }
 
   public dispose(): void {

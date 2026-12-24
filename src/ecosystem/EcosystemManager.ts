@@ -1,27 +1,33 @@
 import * as THREE from 'three';
 import { WeatherType } from '@shared/protocol';
+import { AssetKey, AssetLibrary } from '../core/AssetLibrary';
 import { clamp, seededRandom } from '../core/Noise';
+import { MountRideAdapter } from '../player/PlayerController';
 import { WATER_LEVEL, WORLD_HALF, WorldTerrain } from '../world/WorldTerrain';
-import { AnimalRig, AnimalSpecies, buildAnimalRig } from './AnimalModels';
+
+export type AnimalSpecies = 'stag' | 'deer' | 'wolf' | 'fox' | 'horse' | 'cow';
 
 export type AnimalState =
   | 'IDLE'
   | 'GRAZING'
   | 'DRINKING'
   | 'WANDERING'
-  | 'SLEEPING'
+  | 'RESTING'
   | 'FLEEING'
   | 'STALKING'
   | 'HUNTING'
   | 'SHELTERING'
-  | 'SOARING'
-  | 'PATROLLING';
+  | 'RIDDEN';
 
 export interface AnimalEntity {
   id: string;
   species: AnimalSpecies;
   displayName: string;
-  rig: AnimalRig;
+  root: THREE.Group;
+  mixer: THREE.AnimationMixer;
+  actions: Map<string, THREE.AnimationAction>;
+  activeAction: THREE.AnimationAction | null;
+  activeClip: string;
   position: THREE.Vector3;
   home: THREE.Vector2;
   target: THREE.Vector2;
@@ -32,47 +38,96 @@ export interface AnimalEntity {
   hunger: number;
   thirst: number;
   energy: number;
-  animPhase: number;
   lodAccum: number;
-  preyTargetId?: string;
+  // Mount & Livestock metadata
+  tamed?: boolean;
+  tameProgress?: number;
+  stamina?: number;
+  maxStamina?: number;
+  milkReady?: boolean;
+  milkTimer?: number;
 }
 
+const SPECIES_ASSET: Record<AnimalSpecies, AssetKey> = {
+  stag: 'animal_stag',
+  deer: 'animal_deer',
+  wolf: 'animal_wolf',
+  fox: 'animal_fox',
+  horse: 'animal_horse',
+  cow: 'animal_cow',
+};
+
 /**
- * Autonomous Living Ecosystem & Brazilian Folklore AI Manager:
- * - Drives daily needs (grazing, drinking at water, sleeping at night, sheltering in storms).
- * - Runs authentic predator-prey loops (wolves stalk/hunt deer & rabbits; prey flee from wolves & running players).
- * - Orchestrates Brazilian folklore spirits (nocturnal Boitatá patrolling river/magical woods; Curupira guarding the sanctuary).
- * - Uses distance-based AI LOD tick scaling so distant fauna remain cheap while nearby fauna animate fluidly.
+ * Autonomous Rigged Wildlife, Tameable Horse Mount & Farm Livestock Manager:
+ * - Every animal is a real anatomically modeled, skeletally rigged glTF 2.0 SkinnedMesh
+ *   with THREE.AnimationMixer smooth crossFadeTo blending across species-specific clips.
+ * - Zero primitive geometric shapes.
+ * - Drives predator-prey loops (wolves hunt deer), drinking at the river, storm sheltering,
+ *   tameable/rideable horseback riding with mount stamina, and milkable farm cattle.
  */
 export class EcosystemManager {
   public readonly group = new THREE.Group();
   public readonly animals: AnimalEntity[] = [];
 
-  constructor(private readonly terrain: WorldTerrain) {
-    this.group.name = 'LivingEcosystem';
-    this.spawnInitialEcosystem();
+  constructor(
+    private readonly terrain: WorldTerrain,
+    private readonly assets: AssetLibrary,
+  ) {
+    this.group.name = 'RiggedLivingEcosystem';
+    this.spawnInitialWildlife();
   }
 
-  private pickValidPoint(
-    rand: () => number,
-    cx: number,
-    cz: number,
-    radius: number,
-    minY = WATER_LEVEL + 0.6,
-    maxY = 22,
-  ): THREE.Vector3 {
-    for (let attempt = 0; attempt < 30; attempt++) {
+  private resolveClip(actions: Map<string, THREE.AnimationAction>, names: string[]): THREE.AnimationAction | null {
+    for (const cand of names) {
+      const lower = cand.toLowerCase();
+      for (const [k, act] of actions.entries()) {
+        if (k === lower || k.endsWith('|' + lower)) return act;
+      }
+      for (const [k, act] of actions.entries()) {
+        if (k.includes(lower)) return act;
+      }
+    }
+    return actions.values().next().value ?? null;
+  }
+
+  private playAnim(a: AnimalEntity, semantic: string, timeScale = 1, fade = 0.25): void {
+    if (a.activeClip === semantic) {
+      if (a.activeAction) a.activeAction.timeScale = timeScale;
+      return;
+    }
+    const map: Record<string, string[]> = {
+      idle: ['Idle', 'Idle_2'],
+      rest: ['Idle_Headlow', 'Idle_2_HeadLow', 'Idle_2', 'Idle'],
+      eat: ['Eating', 'Idle_Headlow', 'Idle_2_HeadLow'],
+      walk: ['Walk'],
+      gallop: ['Gallop', 'Walk'],
+      jump: ['Gallop_Jump', 'Jump_toIdle', 'Gallop'],
+      attack: ['Attack', 'Attack_Headbutt', 'Gallop'],
+    };
+    const next = this.resolveClip(a.actions, map[semantic] ?? ['Idle']);
+    if (!next) return;
+    next.reset();
+    next.timeScale = timeScale;
+    next.play();
+    if (a.activeAction && a.activeAction !== next) {
+      a.activeAction.crossFadeTo(next, fade, true);
+    }
+    a.activeAction = next;
+    a.activeClip = semantic;
+  }
+
+  private pickValidPoint(rand: () => number, cx: number, cz: number, radius: number): THREE.Vector3 {
+    for (let i = 0; i < 28; i++) {
       const a = rand() * Math.PI * 2;
       const r = Math.sqrt(rand()) * radius;
-      const x = clamp(cx + Math.cos(a) * r, -WORLD_HALF + 25, WORLD_HALF - 25);
-      const z = clamp(cz + Math.sin(a) * r, -WORLD_HALF + 25, WORLD_HALF - 25);
+      const x = clamp(cx + Math.cos(a) * r, -WORLD_HALF + 20, WORLD_HALF - 20);
+      const z = clamp(cz + Math.sin(a) * r, -WORLD_HALF + 20, WORLD_HALF - 20);
       const y = this.terrain.getHeight(x, z);
-      if (y >= minY && y <= maxY && this.terrain.getSlope(x, z) < 0.35) {
+      if (y > WATER_LEVEL + 0.8 && y < 18 && this.terrain.getSlope(x, z) < 0.3) {
         return new THREE.Vector3(x, y, z);
       }
     }
-    const y = Math.max(this.terrain.getHeight(cx, cz), WATER_LEVEL + 0.8);
-    return new THREE.Vector3(cx, y, cz);
+    return new THREE.Vector3(cx, Math.max(this.terrain.getHeight(cx, cz), WATER_LEVEL + 1), cz);
   }
 
   private spawnAnimal(
@@ -80,428 +135,360 @@ export class EcosystemManager {
     species: AnimalSpecies,
     displayName: string,
     pos: THREE.Vector3,
-    variantSeed: number,
-  ): void {
-    const rig = buildAnimalRig(species, variantSeed);
-    rig.root.position.copy(pos);
-    this.group.add(rig.root);
+    extra?: Partial<AnimalEntity>,
+  ): AnimalEntity {
+    const inst = this.assets.instantiate(SPECIES_ASSET[species]);
+    inst.root.position.copy(pos);
+    this.group.add(inst.root);
 
-    const initialState: AnimalState =
-      species === 'eagle' ? 'SOARING' : species === 'boitata' || species === 'curupira' ? 'PATROLLING' : 'WANDERING';
+    const mixer = new THREE.AnimationMixer(inst.root);
+    const actions = new Map<string, THREE.AnimationAction>();
+    for (const clip of inst.animations) {
+      actions.set(clip.name.toLowerCase(), mixer.clipAction(clip));
+    }
 
-    this.animals.push({
+    const entity: AnimalEntity = {
       id,
       species,
       displayName,
-      rig,
+      root: inst.root,
+      mixer,
+      actions,
+      activeAction: null,
+      activeClip: '',
       position: pos.clone(),
       home: new THREE.Vector2(pos.x, pos.z),
       target: new THREE.Vector2(pos.x, pos.z),
-      yaw: (variantSeed * 1.7) % (Math.PI * 2),
+      yaw: Math.random() * Math.PI * 2,
       speed: 0,
-      state: initialState,
-      stateTimer: 2 + (variantSeed % 5),
-      hunger: 20 + (variantSeed % 35),
-      thirst: 15 + (variantSeed % 35),
-      energy: 65 + (variantSeed % 30),
-      animPhase: variantSeed * 0.9,
+      state: 'WANDERING',
+      stateTimer: 2 + Math.random() * 4,
+      hunger: 25 + Math.random() * 35,
+      thirst: 20 + Math.random() * 35,
+      energy: 75 + Math.random() * 20,
       lodAccum: 0,
+      ...extra,
+    };
+
+    this.playAnim(entity, 'idle', 1, 0);
+    this.animals.push(entity);
+    return entity;
+  }
+
+  private spawnInitialWildlife(): void {
+    const rand = seededRandom(9012);
+
+    // 1. Hero Stag & Deer herd grazing on dry grassy glade across the crystal river
+    this.spawnAnimal('stag_0', 'stag', 'Cervo Galheiro', new THREE.Vector3(-5, this.terrain.getHeight(-5, -27), -27));
+    this.spawnAnimal('deer_0', 'deer', 'Corça da Mata', new THREE.Vector3(-9.5, this.terrain.getHeight(-9.5, -28.5), -28.5));
+    for (let i = 1; i < 4; i++) {
+      const p = this.pickValidPoint(rand, -30, 8, 22);
+      this.spawnAnimal(`deer_${i}`, i === 1 ? 'stag' : 'deer', i === 1 ? 'Cervo Galheiro' : 'Corça', p);
+    }
+
+    // 2. Pack of Rigged Wolves prowling the northern & western Deep Forest
+    this.spawnAnimal('wolf_0', 'wolf', 'Lobo Cinzento', new THREE.Vector3(-34, this.terrain.getHeight(-34, -22), -22));
+    for (let i = 1; i < 3; i++) {
+      const p = this.pickValidPoint(rand, -44, -8, 22);
+      this.spawnAnimal(`wolf_${i}`, 'wolf', 'Lobo da Floresta', p);
+    }
+
+    // 3. Agile Foxes near forest edge
+    for (let i = 0; i < 2; i++) {
+      const p = this.pickValidPoint(rand, 22, -26, 18);
+      this.spawnAnimal(`fox_${i}`, 'fox', 'Raposa Silvestre', p);
+    }
+
+    // 4. Wild & Tameable Horse Mount right near the scenic clearing meadow!
+    const hx = 17.5;
+    const hz = 14.5;
+    this.spawnAnimal('horse_0', 'horse', 'Cavalo Selvagem (Montaria)', new THREE.Vector3(hx, this.terrain.getHeight(hx, hz), hz), {
+      tamed: false,
+      tameProgress: 0,
+      stamina: 100,
+      maxStamina: 100,
+    });
+
+    // 5. Village Pasture Dairy Cows beside the cottage fence
+    const cx1 = -19.5;
+    const cz1 = 5.5;
+    this.spawnAnimal('cow_0', 'cow', 'Vaca Leiteira', new THREE.Vector3(cx1, this.terrain.getHeight(cx1, cz1), cz1), {
+      tamed: true,
+      milkReady: true,
+      milkTimer: 0,
+    });
+    const cx2 = -22.2;
+    const cz2 = 9.0;
+    this.spawnAnimal('cow_1', 'cow', 'Vaca Leiteira', new THREE.Vector3(cx2, this.terrain.getHeight(cx2, cz2), cz2), {
+      tamed: true,
+      milkReady: true,
+      milkTimer: 0,
     });
   }
 
-  private spawnInitialEcosystem(): void {
-    const rand = seededRandom(7731);
-
-    // 1. Deer herd across Temperate Forest & Lakeside Meadow
-    for (let i = 0; i < 8; i++) {
-      const center = i < 4 ? { x: -34, z: 18 } : { x: 4, z: 42 };
-      const pos = this.pickValidPoint(rand, center.x, center.z, 26);
-      this.spawnAnimal(`deer_${i}`, 'deer', i % 2 === 0 ? 'Cervo Galheiro' : 'Corça', pos, i);
+  public findNearestInteractableAnimal(playerPos: THREE.Vector3, maxDist = 4.2): AnimalEntity | null {
+    let best: AnimalEntity | null = null;
+    let bestDist = maxDist;
+    for (const a of this.animals) {
+      if (a.species !== 'horse' && a.species !== 'cow') continue;
+      if (a.state === 'RIDDEN') continue;
+      const d = a.position.distanceTo(playerPos);
+      if (d < bestDist) {
+        bestDist = d;
+        best = a;
+      }
     }
+    return best;
+  }
 
-    // 2. Wolves in deep Temperate Forest & Snowy Mountain foothills
-    for (let i = 0; i < 4; i++) {
-      const center = i < 2 ? { x: -58, z: 8 } : { x: -24, z: -58 };
-      const pos = this.pickValidPoint(rand, center.x, center.z, 22, WATER_LEVEL + 1, 26);
-      this.spawnAnimal(`wolf_${i}`, 'wolf', i < 2 ? 'Lobo da Floresta' : 'Lobo Alpino', pos, i);
+  public createRideAdapter(horse: AnimalEntity): MountRideAdapter {
+    horse.state = 'RIDDEN';
+    return {
+      displayName: horse.displayName,
+      get stamina() {
+        return horse.stamina ?? 100;
+      },
+      set stamina(v: number) {
+        horse.stamina = v;
+      },
+      maxStamina: horse.maxStamina ?? 100,
+      getPosition: () => horse.position.clone(),
+      setPose: (pos: THREE.Vector3, yaw: number, speed: number, jumping: boolean) => {
+        horse.position.copy(pos);
+        horse.yaw = yaw;
+        horse.speed = speed;
+        horse.root.position.copy(pos);
+        horse.root.rotation.y = yaw;
+        if (jumping) this.playAnim(horse, 'jump', 1.0, 0.12);
+        else if (speed > 6.5) this.playAnim(horse, 'gallop', Math.max(0.95, speed / 9.5), 0.18);
+        else if (speed > 0.4) this.playAnim(horse, 'walk', Math.max(0.8, speed / 4.2), 0.18);
+        else this.playAnim(horse, 'idle', 1.0, 0.22);
+      },
+    };
+  }
+
+  public releaseHorse(horseId = 'horse_0'): void {
+    const h = this.animals.find((a) => a.id === horseId);
+    if (h) {
+      h.state = 'IDLE';
+      h.stateTimer = 4;
+      h.home.set(h.position.x, h.position.z);
     }
-
-    // 3. Agile Foxes near meadow-forest border
-    for (let i = 0; i < 4; i++) {
-      const pos = this.pickValidPoint(rand, -14, 34, 28);
-      this.spawnAnimal(`fox_${i}`, 'fox', 'Raposa Silvestre', pos, i);
-    }
-
-    // 4. Meadow Rabbits
-    for (let i = 0; i < 6; i++) {
-      const pos = this.pickValidPoint(rand, 22, 30, 24);
-      this.spawnAnimal(`rabbit_${i}`, 'rabbit', 'Coelho do Campo', pos, i);
-    }
-
-    // 5. Soaring Mountain & Lake Eagles
-    for (let i = 0; i < 3; i++) {
-      const pos = new THREE.Vector3(-12 + i * 26, 25 + i * 4, -22 + i * 12);
-      this.spawnAnimal(`eagle_${i}`, 'eagle', 'Águia Real', pos, i);
-    }
-
-    // 6. Brazilian Folklore — Boitatá (Nocturnal Fire Serpent of the Magical Woods & River)
-    const boitataPos = new THREE.Vector3(44, this.terrain.getHeight(44, 6) + 1.2, 6);
-    this.spawnAnimal('boitata_0', 'boitata', 'Boitatá (Espírito de Fogo)', boitataPos, 1);
-
-    // 7. Brazilian Folklore — Curupira (Guardian of the Ancient Sanctuary in Magical Forest)
-    const cx = this.terrain.stoneCircleCenter.x + 3.5;
-    const cz = this.terrain.stoneCircleCenter.y + 3.5;
-    const curupiraPos = new THREE.Vector3(cx, this.terrain.getHeight(cx, cz), cz);
-    this.spawnAnimal('curupira_0', 'curupira', 'Curupira (Guardião da Mata)', curupiraPos, 2);
   }
 
   public update(
     dt: number,
-    elapsed: number,
     playerPos: THREE.Vector3,
     playerSprinting: boolean,
     nightFactor: number,
     weather: WeatherType,
+    isWinter: boolean,
   ): void {
     const clampedDt = Math.min(dt, 0.05);
     const isStormy = weather === 'rain' || weather === 'storm';
 
     for (const a of this.animals) {
-      const distToPlayer = a.position.distanceTo(playerPos);
+      // Milk production timer for pasture cows
+      if (a.species === 'cow' && !a.milkReady) {
+        a.milkTimer = (a.milkTimer ?? 0) - clampedDt;
+        if (a.milkTimer <= 0) a.milkReady = true;
+      }
 
-      // Distance-based LOD optimization: distant animals run AI decision ticks less often
-      const lodInterval = distToPlayer > 85 ? 0.32 : distToPlayer > 48 ? 0.12 : 0;
+      if (a.state === 'RIDDEN') {
+        a.mixer.update(clampedDt);
+        continue;
+      }
+
+      const distPlayer = a.position.distanceTo(playerPos);
+      const lodInterval = distPlayer > 75 ? 0.35 : distPlayer > 42 ? 0.14 : 0;
       a.lodAccum += clampedDt;
       const runAI = a.lodAccum >= lodInterval;
       const stepDt = runAI ? a.lodAccum : 0;
       if (runAI) a.lodAccum = 0;
 
-      if (a.species === 'eagle') {
-        this.updateEagle(a, clampedDt, elapsed);
-        continue;
-      }
-
-      if (a.species === 'boitata') {
-        this.updateBoitata(a, clampedDt, elapsed, nightFactor);
-        continue;
-      }
-
-      if (a.species === 'curupira') {
-        this.updateCurupira(a, clampedDt, elapsed, playerPos);
-        continue;
-      }
-
       if (runAI) {
-        this.decideLandAnimalAI(a, stepDt, playerPos, playerSprinting, nightFactor, isStormy);
+        this.decideAI(a, stepDt, playerPos, playerSprinting, nightFactor, isStormy, isWinter);
       }
-
-      this.moveAndAnimateLandAnimal(a, clampedDt, elapsed);
+      this.stepLocomotion(a, clampedDt);
+      a.mixer.update(clampedDt);
     }
   }
 
-  private decideLandAnimalAI(
+  private decideAI(
     a: AnimalEntity,
     dt: number,
     playerPos: THREE.Vector3,
     playerSprinting: boolean,
     nightFactor: number,
     isStormy: boolean,
+    isWinter: boolean,
   ): void {
     a.stateTimer -= dt;
-    a.hunger = clamp(a.hunger + dt * 0.7, 0, 100);
-    a.thirst = clamp(a.thirst + dt * 0.65, 0, 100);
-    a.energy = clamp(a.energy + (a.state === 'SLEEPING' ? dt * 4.5 : -dt * 0.35), 0, 100);
+    a.hunger = clamp(a.hunger + dt * (isWinter ? 0.95 : 0.65), 0, 100);
+    a.thirst = clamp(a.thirst + dt * 0.6, 0, 100);
+    a.energy = clamp(a.energy + (a.state === 'RESTING' ? dt * 4.5 : -dt * 0.3), 0, 100);
 
     const distPlayer = a.position.distanceTo(playerPos);
-    const isPrey = a.species === 'deer' || a.species === 'rabbit' || a.species === 'fox';
+    const isWildPrey = a.species === 'stag' || a.species === 'deer' || a.species === 'fox';
     const isPredator = a.species === 'wolf';
 
-    // 1. Immediate threat response for prey (wolves or fast-approaching players)
-    if (isPrey) {
-      let threatPos: THREE.Vector3 | null = null;
-      const fleeRadius = a.species === 'rabbit' ? 11 : playerSprinting ? 18 : 9.5;
+    // 1. Wild prey flees from approaching wolves or sprinting player
+    if (isWildPrey) {
+      let threat: THREE.Vector3 | null = null;
+      const fleeRadius = playerSprinting ? 17 : 8.5;
       if (distPlayer < fleeRadius) {
-        threatPos = playerPos;
+        threat = playerPos;
       } else {
         for (const other of this.animals) {
           if (other.species === 'wolf' && other.position.distanceTo(a.position) < 20) {
-            threatPos = other.position;
+            threat = other.position;
             break;
           }
         }
       }
-
-      if (threatPos) {
+      if (threat) {
         a.state = 'FLEEING';
-        a.stateTimer = 3.2;
-        const away = new THREE.Vector2(a.position.x - threatPos.x, a.position.z - threatPos.z);
+        a.stateTimer = 3.4;
+        const away = new THREE.Vector2(a.position.x - threat.x, a.position.z - threat.z);
         if (away.lengthSq() < 0.01) away.set(1, 0);
         away.normalize().multiplyScalar(22);
         a.target.set(
-          clamp(a.position.x + away.x, -WORLD_HALF + 22, WORLD_HALF - 22),
-          clamp(a.position.z + away.y, -WORLD_HALF + 22, WORLD_HALF - 22),
+          clamp(a.position.x + away.x, -WORLD_HALF + 20, WORLD_HALF - 20),
+          clamp(a.position.z + away.y, -WORLD_HALF + 20, WORLD_HALF - 20),
         );
         return;
       }
     }
 
-    // 2. Predator hunting AI for wolves
-    if (isPredator && (a.hunger > 30 || nightFactor > 0.4)) {
-      let closestPrey: AnimalEntity | null = null;
+    // 2. Wolves stalk & hunt nearby deer/stags (more active at dusk/night or winter)
+    if (isPredator && (a.hunger > 28 || nightFactor > 0.35 || isWinter)) {
+      let prey: AnimalEntity | null = null;
       let bestDist = 34;
       for (const other of this.animals) {
-        if (other.species === 'deer' || other.species === 'rabbit') {
+        if (other.species === 'deer' || other.species === 'stag') {
           const d = other.position.distanceTo(a.position);
           if (d < bestDist) {
             bestDist = d;
-            closestPrey = other;
+            prey = other;
           }
         }
       }
-
-      if (closestPrey) {
-        a.preyTargetId = closestPrey.id;
-        a.target.set(closestPrey.position.x, closestPrey.position.z);
-        a.state = bestDist < 16 ? 'HUNTING' : 'STALKING';
-        a.stateTimer = 2.5;
-        if (bestDist < 2.2) {
-          // Successful hunt refreshes hunger and sends prey fleeing away
+      if (prey) {
+        a.target.set(prey.position.x, prey.position.z);
+        a.state = bestDist < 15 ? 'HUNTING' : 'STALKING';
+        a.stateTimer = 2.6;
+        if (bestDist < 2.6) {
           a.hunger = 5;
-          a.state = 'IDLE';
+          a.state = 'GRAZING';
           a.stateTimer = 5;
         }
         return;
       }
     }
 
-    // 3. Routine transitions when timer expires
+    // 3. Routine state transitions
     if (a.stateTimer <= 0) {
-      if (isStormy && isPrey && Math.random() < 0.6) {
+      if (isStormy && isWildPrey && Math.random() < 0.55) {
         a.state = 'SHELTERING';
         a.stateTimer = 6;
         a.target.copy(a.home);
-      } else if (nightFactor > 0.65 && isPrey && a.energy < 70) {
-        a.state = 'SLEEPING';
-        a.stateTimer = 9;
-      } else if (a.thirst > 62) {
-        // Walk toward shoreline of Crystal Lake to drink
+      } else if (nightFactor > 0.65 && !isPredator && a.energy < 70) {
+        a.state = 'RESTING';
+        a.stateTimer = 8;
+      } else if (a.thirst > 60 && a.species !== 'cow') {
         a.state = 'DRINKING';
         a.stateTimer = 7.5;
-        const dirToLake = new THREE.Vector2(
-          this.terrain.lakeCenter.x - a.position.x,
-          this.terrain.lakeCenter.y - a.position.z,
-        ).normalize();
-        // Aim for shore rim (~27 units from lake center)
-        a.target.set(
-          this.terrain.lakeCenter.x - dirToLake.x * 28.5,
-          this.terrain.lakeCenter.y - dirToLake.y * 23.5,
-        );
-      } else if (a.hunger > 45 && isPrey) {
+        // Walk toward nearby crystal riverbank
+        const rx = clamp(a.position.x, -45, 45);
+        const rz = this.terrain.getRiverCenterZ(rx) + (a.position.z > this.terrain.getRiverCenterZ(rx) ? 6.5 : -6.5);
+        a.target.set(rx, rz);
+      } else if (a.hunger > 42 && !isPredator) {
         a.state = 'GRAZING';
         a.stateTimer = 4.5 + Math.random() * 4;
-      } else if (Math.random() < 0.68) {
+      } else if (Math.random() < 0.65) {
         a.state = 'WANDERING';
         a.stateTimer = 5 + Math.random() * 5;
+        const roam = a.species === 'cow' ? 6.5 : a.species === 'horse' ? 11 : 18;
         const ang = Math.random() * Math.PI * 2;
-        const rad = 8 + Math.random() * 20;
-        const tx = clamp(a.home.x + Math.cos(ang) * rad, -WORLD_HALF + 25, WORLD_HALF - 25);
-        const tz = clamp(a.home.y + Math.sin(ang) * rad, -WORLD_HALF + 25, WORLD_HALF - 25);
-        if (this.terrain.getHeight(tx, tz) > WATER_LEVEL + 0.5) {
+        const rad = 4 + Math.random() * roam;
+        const tx = clamp(a.home.x + Math.cos(ang) * rad, -WORLD_HALF + 22, WORLD_HALF - 22);
+        const tz = clamp(a.home.y + Math.sin(ang) * rad, -WORLD_HALF + 22, WORLD_HALF - 22);
+        if (this.terrain.getHeight(tx, tz) > WATER_LEVEL + 0.6) {
           a.target.set(tx, tz);
         }
       } else {
         a.state = 'IDLE';
-        a.stateTimer = 2.5 + Math.random() * 3.5;
+        a.stateTimer = 3 + Math.random() * 3.5;
       }
     }
 
-    // Quench thirst upon reaching water edge
-    if (a.state === 'DRINKING') {
-      const distTarget = Math.hypot(a.target.x - a.position.x, a.target.y - a.position.z);
-      if (distTarget < 2.2) {
-        a.thirst = Math.max(0, a.thirst - dt * 28);
-      }
+    if (a.state === 'DRINKING' && Math.hypot(a.target.x - a.position.x, a.target.y - a.position.z) < 2.6) {
+      a.thirst = Math.max(0, a.thirst - dt * 28);
     }
     if (a.state === 'GRAZING') {
       a.hunger = Math.max(0, a.hunger - dt * 14);
     }
   }
 
-  private moveAndAnimateLandAnimal(a: AnimalEntity, dt: number, elapsed: number): void {
-    const baseWalk = a.species === 'rabbit' ? 2.4 : a.species === 'fox' ? 3.2 : a.species === 'wolf' ? 3.4 : 2.8;
-    const runMult = a.species === 'deer' ? 2.8 : a.species === 'wolf' ? 2.6 : 2.3;
+  private stepLocomotion(a: AnimalEntity, dt: number): void {
+    const walkSpd = a.species === 'cow' ? 1.8 : a.species === 'fox' ? 2.8 : a.species === 'wolf' ? 3.2 : 2.6;
+    const gallopSpd = a.species === 'stag' || a.species === 'deer' ? 8.4 : a.species === 'wolf' ? 8.2 : 6.8;
 
-    let desiredSpeed = 0;
-    if (a.state === 'FLEEING' || a.state === 'HUNTING') desiredSpeed = baseWalk * runMult;
-    else if (a.state === 'WANDERING' || a.state === 'SHELTERING') desiredSpeed = baseWalk;
-    else if (a.state === 'STALKING') desiredSpeed = baseWalk * 0.72;
+    let desiredSpd = 0;
+    if (a.state === 'FLEEING' || a.state === 'HUNTING') desiredSpd = gallopSpd;
+    else if (a.state === 'WANDERING' || a.state === 'SHELTERING') desiredSpd = walkSpd;
+    else if (a.state === 'STALKING') desiredSpd = walkSpd * 0.75;
     else if (a.state === 'DRINKING') {
-      const d = Math.hypot(a.target.x - a.position.x, a.target.y - a.position.z);
-      desiredSpeed = d > 2.0 ? baseWalk : 0;
+      desiredSpd = Math.hypot(a.target.x - a.position.x, a.target.y - a.position.z) > 2.4 ? walkSpd : 0;
     }
 
     const dx = a.target.x - a.position.x;
     const dz = a.target.y - a.position.z;
     const dist = Math.hypot(dx, dz);
 
-    if (desiredSpeed > 0 && dist > 0.75) {
-      const nx = dx / dist;
-      const nz = dz / dist;
-      const targetYaw = Math.atan2(nx, nz);
+    if (desiredSpd > 0 && dist > 0.9) {
+      const targetYaw = Math.atan2(dx, dz);
       let diff = targetYaw - a.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      a.yaw += diff * Math.min(1, dt * 6.5);
+      a.yaw += diff * Math.min(1, dt * 6.0);
 
-      const nextX = a.position.x + Math.sin(a.yaw) * desiredSpeed * dt;
-      const nextZ = a.position.z + Math.cos(a.yaw) * desiredSpeed * dt;
+      a.speed += (desiredSpd - a.speed) * Math.min(1, dt * 7);
+      const nextX = a.position.x + Math.sin(a.yaw) * a.speed * dt;
+      const nextZ = a.position.z + Math.cos(a.yaw) * a.speed * dt;
       const nextY = this.terrain.getHeight(nextX, nextZ);
 
-      // Avoid wading into deep water
       if (nextY > WATER_LEVEL + 0.15) {
-        a.position.x = nextX;
-        a.position.z = nextZ;
-        a.position.y = nextY;
-        a.speed = desiredSpeed;
+        a.position.set(nextX, nextY, nextZ);
       } else {
         a.yaw += 1.4;
-        a.speed = 0;
+        a.speed *= 0.3;
       }
     } else {
-      a.speed *= 0.85;
+      a.speed *= 0.84;
       a.position.y = this.terrain.getHeight(a.position.x, a.position.z);
     }
 
-    a.rig.root.position.copy(a.position);
-    a.rig.root.rotation.y = a.yaw;
+    a.root.position.copy(a.position);
+    a.root.rotation.y = a.yaw;
 
-    // Smooth procedural gait & behavioral poses
-    const isMoving = a.speed > 0.35;
-    a.animPhase += dt * (isMoving ? a.speed * 2.1 : 2.0);
-    const s = Math.sin(a.animPhase);
-    const c = Math.cos(a.animPhase);
+    // Grounded slope pitch alignment so quadruped hooves rest on rolling hills
+    const n = this.terrain.getNormal(a.position.x, a.position.z);
+    const fwd = new THREE.Vector3(Math.sin(a.yaw), 0, Math.cos(a.yaw));
+    const targetPitch = clamp(-n.dot(fwd) * 0.55, -0.3, 0.3);
+    a.root.rotation.x += (targetPitch - a.root.rotation.x) * Math.min(1, dt * 8);
 
-    if (a.state === 'SLEEPING') {
-      a.rig.body.position.y = a.species === 'deer' ? 0.55 : a.species === 'rabbit' ? 0.16 : 0.38;
-      for (const leg of a.rig.legs) leg.rotation.x = 1.25;
-      if (a.rig.neck) a.rig.neck.rotation.x = 0.55;
-      return;
-    }
-
-    const baseBodyY = a.species === 'deer' ? 1.05 : a.species === 'rabbit' ? 0.24 : a.species === 'fox' ? 0.49 : 0.69;
-    const hopOffset = a.species === 'rabbit' && isMoving ? Math.abs(s) * 0.26 : isMoving ? Math.abs(c) * 0.06 : 0;
-    a.rig.body.position.y = baseBodyY + hopOffset;
-
-    if (isMoving) {
-      const legAmp = a.state === 'FLEEING' || a.state === 'HUNTING' ? 0.72 : 0.42;
-      if (a.rig.legs.length === 4) {
-        if (a.species === 'rabbit') {
-          a.rig.legs[0].rotation.x = s * legAmp;
-          a.rig.legs[1].rotation.x = s * legAmp;
-          a.rig.legs[2].rotation.x = -s * legAmp;
-          a.rig.legs[3].rotation.x = -s * legAmp;
-        } else {
-          a.rig.legs[0].rotation.x = s * legAmp;
-          a.rig.legs[1].rotation.x = -s * legAmp;
-          a.rig.legs[2].rotation.x = -s * legAmp;
-          a.rig.legs[3].rotation.x = s * legAmp;
-        }
-      }
-      if (a.rig.neck) a.rig.neck.rotation.x = a.state === 'STALKING' ? 0.35 : 0.05 * s;
-      if (a.rig.tail) a.rig.tail.rotation.y = Math.sin(elapsed * 7 + a.animPhase) * 0.25;
+    // Choose smooth crossfaded skeletal clip matching locomotion velocity
+    if (a.speed > walkSpd * 1.45) {
+      this.playAnim(a, 'gallop', clamp(a.speed / 7.5, 0.85, 1.35));
+    } else if (a.speed > 0.35) {
+      this.playAnim(a, 'walk', clamp(a.speed / 2.6, 0.75, 1.25));
+    } else if (a.state === 'GRAZING' || a.state === 'DRINKING') {
+      this.playAnim(a, 'eat', 1.0);
+    } else if (a.state === 'RESTING') {
+      this.playAnim(a, 'rest', 0.85);
     } else {
-      for (const leg of a.rig.legs) leg.rotation.x *= 0.85;
-      if (a.rig.neck) {
-        const lowerHead = a.state === 'GRAZING' || a.state === 'DRINKING';
-        const targetNeck = lowerHead ? 0.95 + Math.sin(elapsed * 3.5) * 0.08 : Math.sin(elapsed * 1.1) * 0.06;
-        a.rig.neck.rotation.x += (targetNeck - a.rig.neck.rotation.x) * Math.min(1, dt * 4);
-      }
+      this.playAnim(a, 'idle', 1.0);
     }
-  }
-
-  private updateEagle(a: AnimalEntity, dt: number, elapsed: number): void {
-    a.animPhase += dt * 0.32;
-    const radius = 34;
-    const x = a.home.x + Math.cos(a.animPhase) * radius;
-    const z = a.home.y + Math.sin(a.animPhase) * (radius * 0.75);
-    const groundY = this.terrain.getHeight(x, z);
-    const y = Math.max(groundY + 14, 24 + Math.sin(elapsed * 0.6 + a.home.x) * 4.5);
-
-    const dx = x - a.position.x;
-    const dz = z - a.position.z;
-    a.position.set(x, y, z);
-    a.yaw = Math.atan2(dx, dz);
-
-    a.rig.root.position.copy(a.position);
-    a.rig.root.rotation.set(0, a.yaw, 0.24); // Graceful banking turn
-
-    if (a.rig.wings && a.rig.wings.length === 2) {
-      // Alternate slow thermal glide with occasional powerful wing flaps
-      const flapCycle = Math.sin(elapsed * 0.5 + a.home.x) > 0.3 ? Math.sin(elapsed * 7.5) * 0.55 : 0.08;
-      a.rig.wings[0].rotation.z = flapCycle;
-      a.rig.wings[1].rotation.z = -flapCycle;
-    }
-  }
-
-  /** Boitatá glides gracefully through the Magical Forest & riverbanks, glowing radiantly at dusk/night */
-  private updateBoitata(a: AnimalEntity, dt: number, elapsed: number, nightFactor: number): void {
-    a.animPhase += dt * 0.24;
-    const x = 44 + Math.cos(a.animPhase) * 24 + Math.sin(a.animPhase * 2.1) * 8;
-    const z = 10 + Math.sin(a.animPhase * 1.15) * 26;
-    const groundY = Math.max(this.terrain.getHeight(x, z), WATER_LEVEL);
-    const y = groundY + 1.3 + Math.sin(elapsed * 2.1) * 0.45;
-
-    const dx = x - a.position.x;
-    const dz = z - a.position.z;
-    a.position.set(x, y, z);
-    a.yaw = Math.atan2(dx, dz);
-
-    // Shimmer vividly at twilight/night; stay faintly ethereal during bright midday
-    const presence = 0.28 + nightFactor * 0.72;
-    a.rig.root.visible = true;
-    a.rig.root.position.copy(a.position);
-    a.rig.root.rotation.y = a.yaw;
-    if (a.rig.glowLight) {
-      a.rig.glowLight.intensity = 0.7 + nightFactor * 3.8;
-    }
-
-    if (a.rig.segments) {
-      for (let i = 0; i < a.rig.segments.length; i++) {
-        const seg = a.rig.segments[i];
-        seg.position.x = Math.sin(elapsed * 4.2 - i * 0.55) * (0.28 + i * 0.03);
-        seg.position.y = 0.8 + Math.cos(elapsed * 3.1 - i * 0.45) * 0.22;
-        seg.scale.setScalar(0.85 + presence * 0.22);
-      }
-    }
-  }
-
-  /** Curupira patrols the ancient stone circle in the Magical Forest and faces visiting players */
-  private updateCurupira(a: AnimalEntity, dt: number, elapsed: number, playerPos: THREE.Vector3): void {
-    const cx = this.terrain.stoneCircleCenter.x;
-    const cz = this.terrain.stoneCircleCenter.y;
-    const distPlayer = a.position.distanceTo(playerPos);
-
-    if (distPlayer < 12) {
-      // Turn calmly to watch the visitor
-      const targetYaw = Math.atan2(playerPos.x - a.position.x, playerPos.z - a.position.z);
-      a.yaw += (targetYaw - a.yaw) * Math.min(1, dt * 4);
-      a.rig.body.position.y = Math.sin(elapsed * 2.5) * 0.05;
-      for (const leg of a.rig.legs) leg.rotation.x *= 0.85;
-    } else {
-      a.animPhase += dt * 0.42;
-      const x = cx + Math.cos(a.animPhase) * 4.5;
-      const z = cz + Math.sin(a.animPhase) * 4.5;
-      const y = this.terrain.getHeight(x, z);
-      a.yaw = Math.atan2(x - a.position.x, z - a.position.z);
-      a.position.set(x, y, z);
-      const s = Math.sin(elapsed * 6);
-      if (a.rig.legs.length >= 2) {
-        a.rig.legs[0].rotation.x = s * 0.45;
-        a.rig.legs[1].rotation.x = -s * 0.45;
-      }
-    }
-
-    a.rig.root.position.copy(a.position);
-    a.rig.root.rotation.y = a.yaw;
   }
 }
